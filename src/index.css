@@ -32,3 +32,22 @@ body {
   animation: scaleX 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   transform-origin: center;
 }
+
+/* High-contrast focus ring for Fire TV / Android TV D-pad remote navigation */
+html.tv-remote-active :focus-visible,
+html.tv-remote-active :focus,
+html.tv-mode :focus-visible {
+  outline: 3px solid #ffffff !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.75) !important;
+}
+
+/* Crisp readable captions in Custom Video Player */
+video::cue {
+  background-color: rgba(0, 0, 0, 0.78);
+  color: #ffffff;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.45;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}

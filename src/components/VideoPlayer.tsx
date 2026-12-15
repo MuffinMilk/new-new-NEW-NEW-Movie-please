@@ -27,6 +27,8 @@ import {
   MonitorPlay,
   Globe,
   PictureInPicture2,
+  FastForward,
+  Check,
 } from 'lucide-react';
 import {
   sources,
@@ -36,9 +38,17 @@ import {
   type Source,
   type SourceScanResult,
 } from '../lib/sources';
+import { getImdbId } from '../lib/tmdb';
 import { useSourceScanner } from '../hooks/useSourceScanner';
 import SourcesDrawer from './SourcesDrawer';
 import { saveWatchProgress, getWatchHistory } from '../lib/watchHistory';
+
+interface CaptionTrack {
+  id: string;
+  langCode: string;
+  label: string;
+  url: string;
+}
 
 interface VideoPlayerProps {
   title: string;
@@ -80,6 +90,8 @@ export default function VideoPlayer({
 }: VideoPlayerProps) {
   const [currentSeason, setCurrentSeason] = useState<number>(season || 1);
   const [currentEpisode, setCurrentEpisode] = useState<number>(episode || 1);
+  const [seasonDraft, setSeasonDraft] = useState<string>(String(season || 1));
+  const [episodeDraft, setEpisodeDraft] = useState<string>(String(episode || 1));
   const [selectedSource, setSelectedSource] = useState<Source>(sources[0]);
   const [activeLiveServer, setActiveLiveServer] = useState<{
     name: string;
@@ -117,6 +129,14 @@ export default function VideoPlayer({
     episode: currentEpisode,
     enabled: Boolean(tmdbId),
   });
+
+  useEffect(() => {
+    setSeasonDraft(String(currentSeason));
+  }, [currentSeason]);
+
+  useEffect(() => {
+    setEpisodeDraft(String(currentEpisode));
+  }, [currentEpisode]);
 
   useEffect(() => {
     if (!tmdbId) return;
@@ -217,14 +237,32 @@ export default function VideoPlayer({
   const [volume, setVolume] = useState(0.8);
   const [isMuted, setIsMuted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showCaptionsMenu, setShowCaptionsMenu] = useState(false);
+  const [captionTracks, setCaptionTracks] = useState<CaptionTrack[]>([]);
+  const [activeCaptionId, setActiveCaptionId] = useState<string>('off');
+  const [captionsLoading, setCaptionsLoading] = useState(false);
+  const [hasSkippedIntro, setHasSkippedIntro] = useState(false);
   const [quality, setQuality] = useState('Auto');
   const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
-  const [subtitles, setSubtitles] = useState('Off');
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [showControls, setShowControls] = useState(true);
+
+  const activeCaptionTrack = useMemo(
+    () => captionTracks.find((t) => t.id === activeCaptionId) || null,
+    [captionTracks, activeCaptionId]
+  );
+
+  const showSkipIntroButton =
+    type === 'show' &&
+    hasLaunchedPlayback &&
+    usingCustomPlayer &&
+    !hasSkippedIntro &&
+    currentTime >= 5 &&
+    currentTime <= 135 &&
+    (!duration || currentTime < duration - 20);
 
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -259,6 +297,7 @@ export default function VideoPlayer({
       hasLaunchedPlayback &&
       isPlaying &&
       !showSettings &&
+      !showCaptionsMenu &&
       !showSourceInspector &&
       !showWalkthrough &&
       !showSourcesDrawer
@@ -274,6 +313,7 @@ export default function VideoPlayer({
       !hasLaunchedPlayback ||
       !isPlaying ||
       showSettings ||
+      showCaptionsMenu ||
       showSourceInspector ||
       showWalkthrough ||
       showSourcesDrawer
@@ -292,16 +332,99 @@ export default function VideoPlayer({
     hasLaunchedPlayback,
     isPlaying,
     showSettings,
+    showCaptionsMenu,
     showSourceInspector,
     showWalkthrough,
     showSourcesDrawer,
   ]);
 
   useEffect(() => {
-    if (!tmdbId) return;
+    setHasSkippedIntro(false);
+    setShowCaptionsMenu(false);
+    if (!tmdbId) {
+      setCaptionTracks([]);
+      setActiveCaptionId('off');
+      return;
+    }
     failedDirectIdsRef.current.clear();
     hasRetried403Ref.current = false;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    (async () => {
+      setCaptionsLoading(true);
+      setCaptionTracks([]);
+      setActiveCaptionId('off');
+      try {
+        const imdbId = await getImdbId(tmdbId, type);
+        if (cancelled || controller.signal.aborted) return;
+
+        const params = new URLSearchParams({
+          type,
+          tmdbId: String(tmdbId),
+          season: String(currentSeason),
+          episode: String(currentEpisode),
+        });
+        if (imdbId) {
+          params.set('imdbId', imdbId);
+        }
+
+        const res = await fetch(`/api/subtitles/search?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+
+        const data = await res.json();
+        if (cancelled) return;
+
+        const safeTracks: CaptionTrack[] = Array.isArray(data?.tracks)
+          ? data.tracks.filter(
+              (item: any) =>
+                item &&
+                typeof item.id === 'string' &&
+                typeof item.langCode === 'string' &&
+                typeof item.label === 'string' &&
+                typeof item.url === 'string' &&
+                item.url.startsWith('/api/subtitles/vtt?')
+            )
+          : [];
+
+        setCaptionTracks(safeTracks);
+      } catch {
+        // Ignore aborted or failed subtitle lookup
+      } finally {
+        if (!cancelled) {
+          setCaptionsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [tmdbId, type, currentSeason, currentEpisode]);
+
+  const syncTextTracks = (trackList: CaptionTrack[], selectedId: string) => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !videoEl.textTracks) return;
+
+    const selected = trackList.find((t) => t.id === selectedId);
+    const tracks = videoEl.textTracks;
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      if (selected && t.label === selected.label) {
+        t.mode = 'showing';
+      } else {
+        t.mode = 'disabled';
+      }
+    }
+  };
+
+  useEffect(() => {
+    syncTextTracks(captionTracks, activeCaptionId);
+  }, [captionTracks, activeCaptionId, usingCustomPlayer, directStreamUrl]);
 
   useEffect(() => {
     if (!usingCustomPlayer || !directStreamUrl || !videoRef.current) return;
@@ -546,6 +669,17 @@ export default function VideoPlayer({
     };
   }, [usingCustomPlayer, directStreamUrl]);
 
+  const handleSkipIntro = () => {
+    if (!usingCustomPlayer || !videoRef.current) return;
+    const rawTarget = currentTime + 85;
+    const targetTime =
+      duration > 0 ? Math.min(Math.max(0, duration - 5), rawTarget) : rawTarget;
+    videoRef.current.currentTime = targetTime;
+    setCurrentTime(targetTime);
+    setHasSkippedIntro(true);
+    showNotice('Skipped intro (+85s)');
+  };
+
   const handleClose = () => {
     if (tmdbId && videoRef.current && videoRef.current.currentTime > 2) {
       saveWatchProgress({
@@ -564,11 +698,116 @@ export default function VideoPlayer({
     onClose();
   };
 
+  useEffect(() => {
+    const handleTvBack = (e: Event) => {
+      e.preventDefault();
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTag = activeEl?.tagName?.toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') {
+        activeEl?.blur();
+        return;
+      }
+      if (showCaptionsMenu) {
+        setShowCaptionsMenu(false);
+        return;
+      }
+      if (showSettings) {
+        setShowSettings(false);
+        return;
+      }
+      if (showSourceInspector) {
+        setShowSourceInspector(false);
+        return;
+      }
+      if (showWalkthrough) {
+        setShowWalkthrough(false);
+        return;
+      }
+      if (showSourcesDrawer) {
+        setShowSourcesDrawer(false);
+        return;
+      }
+      handleClose();
+    };
+
+    const handlePlayerKeys = (e: KeyboardEvent) => {
+      setShowControls(true);
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      if (
+        hasLaunchedPlayback &&
+        isPlaying &&
+        !showSettings &&
+        !showCaptionsMenu &&
+        !showSourceInspector &&
+        !showWalkthrough &&
+        !showSourcesDrawer
+      ) {
+        idleTimerRef.current = setTimeout(() => {
+          setShowControls(false);
+        }, 2500);
+      }
+
+      const activeTag = document.activeElement?.tagName;
+      const inInput =
+        activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+
+      if (e.key === 'MediaPlayPause' || (e.key.toLowerCase() === 'k' && !inInput)) {
+        if (usingCustomPlayer) {
+          e.preventDefault();
+          handlePlayPause();
+        }
+      } else if (e.key === 'MediaPlay' && usingCustomPlayer && videoRef.current) {
+        e.preventDefault();
+        videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      } else if (e.key === 'MediaPause' && usingCustomPlayer && videoRef.current) {
+        e.preventDefault();
+        videoRef.current.pause();
+        setIsPlaying(false);
+      } else if (e.key === 'MediaFastForward' && usingCustomPlayer && videoRef.current) {
+        e.preventDefault();
+        const nextTime = Math.min(duration || currentTime + 10, currentTime + 10);
+        videoRef.current.currentTime = nextTime;
+        setCurrentTime(nextTime);
+      } else if (e.key === 'MediaRewind' && usingCustomPlayer && videoRef.current) {
+        e.preventDefault();
+        const nextTime = Math.max(0, currentTime - 10);
+        videoRef.current.currentTime = nextTime;
+        setCurrentTime(nextTime);
+      } else if (e.key.toLowerCase() === 'f' && !inInput) {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key.toLowerCase() === 'c' && !inInput) {
+        e.preventDefault();
+        setShowSettings(false);
+        setShowCaptionsMenu((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('awdrex-tv-back', handleTvBack);
+    window.addEventListener('keydown', handlePlayerKeys);
+    return () => {
+      window.removeEventListener('awdrex-tv-back', handleTvBack);
+      window.removeEventListener('keydown', handlePlayerKeys);
+    };
+  }, [
+    showCaptionsMenu,
+    showSettings,
+    showSourceInspector,
+    showWalkthrough,
+    showSourcesDrawer,
+    hasLaunchedPlayback,
+    isPlaying,
+    usingCustomPlayer,
+    currentTime,
+    duration,
+  ]);
+
   return (
     <div
       ref={containerRef}
+      data-tv-modal="true"
       onMouseMove={handleMouseMove}
-      className="fixed inset-0 bg-black z-50 flex flex-col justify-between overflow-hidden select-none font-sans"
+      className="fixed inset-0 bg-black z-[60] flex flex-col justify-between overflow-hidden select-none font-sans"
     >
       {/* VIDEO / SOURCE EMBED VIEWPORT */}
       <div className="absolute inset-0 bg-black flex items-center justify-center">
@@ -638,6 +877,8 @@ export default function VideoPlayer({
                 videoRef.current.volume = volume;
                 videoRef.current.muted = isMuted;
                 videoRef.current.playbackRate = playbackSpeed;
+                syncTextTracks(captionTracks, activeCaptionId);
+                setTimeout(() => syncTextTracks(captionTracks, activeCaptionId), 150);
                 videoElPlaySafe(videoRef.current, () => setIsMuted(true));
               }
             }}
@@ -687,7 +928,18 @@ export default function VideoPlayer({
                 );
               }
             }}
-          />
+          >
+            {captionTracks.map((track) => (
+              <track
+                key={track.id}
+                kind="subtitles"
+                src={track.url}
+                srcLang={track.langCode}
+                label={track.label}
+                default={track.id === activeCaptionId}
+              />
+            ))}
+          </video>
         ) : hasLaunchedPlayback && embedPlayerUrl ? (
           <iframe
             key={`${selectedSource.id}-${tmdbId || 'live'}-${currentSeason}-${currentEpisode}-${embedPlayerUrl}`}
@@ -903,35 +1155,129 @@ export default function VideoPlayer({
 
           {/* TV Show Season & Episode Selectors */}
           {type === 'show' && tmdbId && (
-            <div className="flex items-center gap-2 bg-black/60 border border-white/10 rounded-lg px-2.5 py-1 backdrop-blur-md">
-              <span className="text-xs font-bold text-gray-300">S</span>
+            <div className="flex items-center gap-1.5 bg-black/60 border border-white/10 rounded-lg px-2 py-1 backdrop-blur-md">
+              <span className="text-xs font-bold text-gray-300 pl-0.5">S</span>
+              <button
+                type="button"
+                onClick={() => setCurrentSeason((s) => Math.max(1, s - 1))}
+                className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center justify-center cursor-pointer"
+                aria-label="Previous season"
+              >
+                -
+              </button>
               <input
-                type="number"
-                min={1}
-                max={99}
-                value={currentSeason}
-                onChange={(e) =>
-                  setCurrentSeason(Math.max(1, parseInt(e.target.value, 10) || 1))
-                }
-                className="w-9 bg-white/10 border border-white/10 rounded px-1 text-center text-xs text-white font-bold font-mono tabular-nums focus:outline-none"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={seasonDraft}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+                  setSeasonDraft(digits);
+                  const parsed = parseInt(digits, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    setCurrentSeason(Math.min(99, parsed));
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = parseInt(seasonDraft, 10);
+                  const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(99, parsed) : currentSeason;
+                  setCurrentSeason(safe);
+                  setSeasonDraft(String(safe));
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    const parsed = parseInt(seasonDraft, 10);
+                    const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(99, parsed) : currentSeason;
+                    setCurrentSeason(safe);
+                    setSeasonDraft(String(safe));
+                    e.currentTarget.blur();
+                  }
+                }}
+                aria-label="Season number"
+                className="w-8 bg-white/10 border border-white/10 rounded px-1 text-center text-xs text-white font-bold font-mono tabular-nums focus:outline-none focus:border-sky-400"
               />
-              <span className="text-xs font-bold text-gray-300">E</span>
+              <button
+                type="button"
+                onClick={() => setCurrentSeason((s) => Math.min(99, s + 1))}
+                className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center justify-center cursor-pointer"
+                aria-label="Next season"
+              >
+                +
+              </button>
+
+              <span className="text-xs font-bold text-gray-300 pl-1">E</span>
+              <button
+                type="button"
+                onClick={() => setCurrentEpisode((ep) => Math.max(1, ep - 1))}
+                className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center justify-center cursor-pointer"
+                aria-label="Previous episode"
+              >
+                -
+              </button>
               <input
-                type="number"
-                min={1}
-                max={999}
-                value={currentEpisode}
-                onChange={(e) =>
-                  setCurrentEpisode(Math.max(1, parseInt(e.target.value, 10) || 1))
-                }
-                className="w-11 bg-white/10 border border-white/10 rounded px-1 text-center text-xs text-white font-bold font-mono tabular-nums focus:outline-none"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={episodeDraft}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                  setEpisodeDraft(digits);
+                  const parsed = parseInt(digits, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    setCurrentEpisode(Math.min(999, parsed));
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = parseInt(episodeDraft, 10);
+                  const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(999, parsed) : currentEpisode;
+                  setCurrentEpisode(safe);
+                  setEpisodeDraft(String(safe));
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    const parsed = parseInt(episodeDraft, 10);
+                    const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(999, parsed) : currentEpisode;
+                    setCurrentEpisode(safe);
+                    setEpisodeDraft(String(safe));
+                    e.currentTarget.blur();
+                  }
+                }}
+                aria-label="Episode number"
+                className="w-10 bg-white/10 border border-white/10 rounded px-1 text-center text-xs text-white font-bold font-mono tabular-nums focus:outline-none focus:border-sky-400"
               />
+              <button
+                type="button"
+                onClick={() => setCurrentEpisode((ep) => Math.min(999, ep + 1))}
+                className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center justify-center cursor-pointer"
+                aria-label="Next episode"
+              >
+                +
+              </button>
             </div>
           )}
 
-          {/* Top-bar Settings & Fullscreen when external source iframe is active */}
+          {/* Top-bar Captions, Settings & Fullscreen when external source iframe is active */}
           {hasLaunchedPlayback && !usingCustomPlayer && (
             <>
+              {tmdbId && (
+                <button
+                  onClick={() => {
+                    setShowSettings(false);
+                    setShowCaptionsMenu((prev) => !prev);
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-bold transition-colors backdrop-blur-md cursor-pointer ${
+                    showCaptionsMenu || activeCaptionId !== 'off'
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                      : 'bg-black/60 hover:bg-white/15 border-white/15 text-gray-300 hover:text-white'
+                  }`}
+                  title="Captions"
+                >
+                  <Subtitles className="w-4 h-4" />
+                  <span>CC</span>
+                </button>
+              )}
               <button
                 onClick={() => setShowSourceInspector(true)}
                 className="p-2 rounded-lg bg-black/60 hover:bg-white/15 border border-white/15 text-gray-300 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
@@ -940,7 +1286,10 @@ export default function VideoPlayer({
                 <Code className="w-4 h-4" />
               </button>
               <button
-                onClick={() => setShowSettings(!showSettings)}
+                onClick={() => {
+                  setShowCaptionsMenu(false);
+                  setShowSettings(!showSettings);
+                }}
                 className="p-2 rounded-lg bg-black/60 hover:bg-white/15 border border-white/15 text-gray-300 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
                 title="Settings"
               >
@@ -1074,20 +1423,19 @@ export default function VideoPlayer({
 
                 <button
                   onClick={() => {
-                    const subOptions = ['Off', 'English', 'Spanish', 'French'];
-                    const next =
-                      subOptions[
-                        (subOptions.indexOf(subtitles) + 1) % subOptions.length
-                      ];
-                    setSubtitles(next);
+                    setShowSettings(false);
+                    setShowCaptionsMenu(true);
                   }}
                   className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-white/10 text-gray-200 transition-colors text-xs font-semibold cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
                     <Subtitles className="w-4 h-4 text-emerald-400" />
-                    <span>Subtitles</span>
+                    <span>Captions (CC)</span>
                   </div>
-                  <span className="text-gray-400">{subtitles}</span>
+                  <span className="text-gray-400 flex items-center gap-1">
+                    {activeCaptionTrack ? activeCaptionTrack.label : 'Off'}{' '}
+                    <ChevronRight className="w-3 h-3" />
+                  </span>
                 </button>
 
                 <button
@@ -1159,6 +1507,111 @@ export default function VideoPlayer({
             </div>
           )}
         </div>
+      )}
+
+      {/* CAPTIONS LANGUAGE POPOVER */}
+      {showCaptionsMenu && (
+        <div
+          className={`fixed right-5 ${
+            showBottomPlayerBar ? 'bottom-20' : 'top-16'
+          } w-72 bg-[#141418] border border-white/15 rounded-xl p-3.5 shadow-2xl z-50 text-sm space-y-2`}
+        >
+          <div className="flex items-center justify-between pb-2 border-b border-white/10">
+            <div className="flex items-center gap-2">
+              <Subtitles className="w-4 h-4 text-sky-400" />
+              <span className="font-bold text-white text-sm">Captions</span>
+            </div>
+            <button
+              onClick={() => setShowCaptionsMenu(false)}
+              className="p-1 text-gray-400 hover:text-white rounded-lg hover:bg-white/10 cursor-pointer"
+              aria-label="Close Captions menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {!usingCustomPlayer && (
+            <div className="rounded-lg bg-white/5 border border-white/10 p-2.5 text-xs text-gray-300 space-y-2">
+              <p>
+                Custom Captions overlay works on direct Custom Player streams. Use the source player&apos;s own CC icon here, or switch to Custom Player if available.
+              </p>
+              {canSwitchToCustom && (
+                <button
+                  onClick={() => {
+                    setForceSourcePlayer(false);
+                    setShowCaptionsMenu(false);
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-white text-black font-bold text-xs hover:bg-gray-200 transition-colors cursor-pointer"
+                >
+                  Switch to Custom Player
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
+            <button
+              onClick={() => {
+                setActiveCaptionId('off');
+                setShowCaptionsMenu(false);
+                showNotice('Captions off');
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                activeCaptionId === 'off'
+                  ? 'bg-white/15 text-white'
+                  : 'text-gray-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <span>Off</span>
+              {activeCaptionId === 'off' && <Check className="w-3.5 h-3.5 text-sky-400" />}
+            </button>
+
+            {captionsLoading && (
+              <div className="px-3 py-2.5 text-xs text-gray-400">
+                Searching captions...
+              </div>
+            )}
+
+            {!captionsLoading && captionTracks.length === 0 && (
+              <div className="px-3 py-2.5 text-xs text-gray-400">
+                No auto-fetched captions found for this title.
+              </div>
+            )}
+
+            {captionTracks.map((track) => {
+              const isSelected = activeCaptionId === track.id;
+              return (
+                <button
+                  key={track.id}
+                  onClick={() => {
+                    setActiveCaptionId(track.id);
+                    setShowCaptionsMenu(false);
+                    showNotice(`Captions: ${track.label}`);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-white/15 text-white'
+                      : 'text-gray-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <span>{track.label}</span>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-sky-400" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* SMART 85s SKIP INTRO BUTTON (TV SHOWS) */}
+      {showSkipIntroButton && (
+        <button
+          onClick={handleSkipIntro}
+          className="fixed bottom-24 right-5 sm:right-8 z-30 min-h-[44px] px-4 py-2.5 rounded-lg bg-white text-black hover:bg-gray-200 font-bold text-xs sm:text-sm shadow-2xl border border-white/20 flex items-center gap-2 transition-transform hover:scale-105 cursor-pointer"
+        >
+          <FastForward className="w-4 h-4" />
+          <span>Skip Intro</span>
+        </button>
       )}
 
       {/* BOTTOM CONTROL BAR (SHOWN WHILE SCANNING, ON NO-SOURCE STATE, AND IN CUSTOM PLAYER MODE) */}
@@ -1269,8 +1722,34 @@ export default function VideoPlayer({
                   {playbackSpeed}x
                 </span>
               )}
+              {tmdbId && (
+                <button
+                  onClick={() => {
+                    setShowSettings(false);
+                    setShowCaptionsMenu((prev) => !prev);
+                  }}
+                  disabled={!usingCustomPlayer}
+                  className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-default ${
+                    activeCaptionId !== 'off' || showCaptionsMenu
+                      ? 'text-sky-300 bg-white/15'
+                      : 'text-gray-300 hover:text-white hover:bg-white/10'
+                  }`}
+                  title={
+                    activeCaptionTrack
+                      ? `Captions: ${activeCaptionTrack.label}`
+                      : 'Captions (CC)'
+                  }
+                  aria-label="Captions"
+                >
+                  <Subtitles className="w-4 h-4" />
+                  <span className="text-xs font-bold tracking-wide">CC</span>
+                </button>
+              )}
               <button
-                onClick={() => setShowSettings(!showSettings)}
+                onClick={() => {
+                  setShowCaptionsMenu(false);
+                  setShowSettings(!showSettings);
+                }}
                 className="p-2 rounded-lg text-gray-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                 title="Settings"
               >

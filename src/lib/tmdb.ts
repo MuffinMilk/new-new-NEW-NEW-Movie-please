@@ -137,11 +137,96 @@ export const getShowDetails = async (id: string): Promise<ShowDetails> => {
   return res.json();
 };
 
+const packagingGroupCache = new Map<string, any | null>();
+
+async function getPackagingOrderGroup(showId: number | string): Promise<any | null> {
+  const cacheKey = String(showId);
+  if (packagingGroupCache.has(cacheKey)) {
+    return packagingGroupCache.get(cacheKey) ?? null;
+  }
+  try {
+    const groupsRes = await fetch(`${BASE_URL}/tv/${showId}/episode_groups?api_key=${TMDB_API_KEY}`);
+    if (!groupsRes.ok) {
+      packagingGroupCache.set(cacheKey, null);
+      return null;
+    }
+    const groupsData = await groupsRes.json();
+    const list = Array.isArray(groupsData?.results) ? groupsData.results : [];
+    const packagingEntry = list.find(
+      (g: any) => typeof g?.name === 'string' && g.name.trim().toLowerCase() === 'packaging order'
+    );
+    if (!packagingEntry?.id) {
+      packagingGroupCache.set(cacheKey, null);
+      return null;
+    }
+    const detailRes = await fetch(
+      `${BASE_URL}/tv/episode_group/${encodeURIComponent(String(packagingEntry.id))}?api_key=${TMDB_API_KEY}`
+    );
+    if (!detailRes.ok) {
+      packagingGroupCache.set(cacheKey, null);
+      return null;
+    }
+    const detailData = await detailRes.json();
+    packagingGroupCache.set(cacheKey, detailData || null);
+    return detailData || null;
+  } catch {
+    packagingGroupCache.set(cacheKey, null);
+    return null;
+  }
+}
+
 export const getSeasonDetails = async (showId: number | string, seasonNumber: number = 1): Promise<any> => {
   try {
-    const res = await fetch(`${BASE_URL}/tv/${showId}/season/${seasonNumber}?api_key=${TMDB_API_KEY}`);
-    if (!res.ok) return null;
-    return await res.json();
+    const [seasonRes, packagingGroup] = await Promise.all([
+      fetch(`${BASE_URL}/tv/${showId}/season/${seasonNumber}?api_key=${TMDB_API_KEY}`),
+      getPackagingOrderGroup(showId),
+    ]);
+
+    const seasonData = seasonRes.ok ? await seasonRes.json() : null;
+    const rawEpisodes = Array.isArray(seasonData?.episodes) ? seasonData.episodes : [];
+    const airingEpisodes = [...rawEpisodes].sort(
+      (a: any, b: any) => (a.episode_number ?? 0) - (b.episode_number ?? 0)
+    );
+
+    if (packagingGroup && Array.isArray(packagingGroup.groups)) {
+      const matchedGroup = packagingGroup.groups.find(
+        (g: any) =>
+          g.order === seasonNumber ||
+          (typeof g.name === 'string' && new RegExp(`^season\\s*${seasonNumber}\\b`, 'i').test(g.name.trim()))
+      );
+
+      if (matchedGroup && Array.isArray(matchedGroup.episodes) && matchedGroup.episodes.length > 0) {
+        const sortedPackaging = matchedGroup.episodes
+          .map((ep: any, originalIdx: number) => ({ ep, originalIdx }))
+          .sort((a: { ep: any; originalIdx: number }, b: { ep: any; originalIdx: number }) => {
+            const orderDiff = (a.ep.order ?? a.originalIdx) - (b.ep.order ?? b.originalIdx);
+            if (orderDiff !== 0) return orderDiff;
+            return a.originalIdx - b.originalIdx;
+          })
+          .map(({ ep }: { ep: any }, idx: number) => ({
+            ...ep,
+            episode_number: idx + 1,
+            tmdb_season_number: ep.season_number ?? seasonNumber,
+            tmdb_episode_number: ep.episode_number ?? idx + 1,
+          }));
+
+        return {
+          ...(seasonData || {}),
+          season_number: seasonNumber,
+          episodes: sortedPackaging,
+          airingEpisodes,
+          hasPackagingOrder: true,
+        };
+      }
+    }
+
+    if (!seasonData) return null;
+    return {
+      ...seasonData,
+      episodes: airingEpisodes,
+      airingEpisodes,
+      hasPackagingOrder: false,
+    };
   } catch (err) {
     console.error('Failed to fetch season details:', err);
     return null;
@@ -157,6 +242,23 @@ export const getMediaLogo = async (id: number | string, type: 'movie' | 'show' |
     const logo = data.logos?.[0]?.file_path;
     return logo ? logo : null;
   } catch (err) {
+    return null;
+  }
+};
+
+export const getImdbId = async (
+  id: number | string,
+  type: 'movie' | 'show' | 'tv' = 'movie'
+): Promise<string | null> => {
+  try {
+    const mediaType = type === 'show' ? 'tv' : type;
+    const res = await fetch(`${BASE_URL}/${mediaType}/${id}/external_ids?api_key=${TMDB_API_KEY}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return typeof data?.imdb_id === 'string' && /^tt\d{5,10}$/.test(data.imdb_id)
+      ? data.imdb_id
+      : null;
+  } catch {
     return null;
   }
 };
