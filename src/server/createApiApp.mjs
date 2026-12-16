@@ -250,6 +250,7 @@ function scoreBuzzServer(srv) {
   const lang = (srv.lang || '').toLowerCase();
   if (name.includes('vny') || name.includes('vnr')) return 99;
   if (name.includes('mp4') || name.includes('mkv')) return 50;
+  if (/\b(hardsub|subbed|engsub|vnh)\b/i.test(name)) return 10;
   if (lang.includes('english') || name.includes('english')) return 1;
   if (!lang && !/(hindi|tamil|telugu|dub|spanish|french)/i.test(name)) return 2;
   return 20;
@@ -1198,14 +1199,27 @@ function rewriteHlsManifest(
     }
 
     if (trimmed.startsWith('#')) {
-      if (trimmed.startsWith('#EXT-X-STREAM-INF') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF')) {
-        nextLineIsPlaylist = true;
+      if (
+        trimmed.startsWith('#EXT-X-MEDIA:') &&
+        /\bTYPE=(SUBTITLES|CLOSED-CAPTIONS)\b/i.test(trimmed)
+      ) {
+        continue;
       }
 
-      if (trimmed.includes('URI="')) {
+      let processedTag = trimmed;
+      if (trimmed.startsWith('#EXT-X-STREAM-INF') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF')) {
+        nextLineIsPlaylist = true;
+        processedTag = processedTag
+          .replace(/,?\s*SUBTITLES="[^"]*"/gi, '')
+          .replace(/,?\s*CLOSED-CAPTIONS="[^"]*"/gi, '')
+          .replace(/,?\s*CLOSED-CAPTIONS=NONE/gi, '')
+          .replace(/:,/, ':');
+      }
+
+      if (processedTag.includes('URI="')) {
         const isMetaPlaylist =
-          trimmed.startsWith('#EXT-X-MEDIA') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF');
-        const rewrittenTag = trimmed.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
+          processedTag.startsWith('#EXT-X-MEDIA') || processedTag.startsWith('#EXT-X-I-FRAME-STREAM-INF');
+        const rewrittenTag = processedTag.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
           const rewritten = rewritePlaylistLineUri(
             uriVal,
             manifestFinalUrl,
@@ -1217,7 +1231,7 @@ function rewriteHlsManifest(
         });
         output.push(rewrittenTag);
       } else {
-        output.push(line);
+        output.push(processedTag === trimmed ? line : processedTag);
       }
       continue;
     }

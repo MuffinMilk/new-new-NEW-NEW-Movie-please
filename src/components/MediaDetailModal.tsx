@@ -102,7 +102,7 @@ export default function MediaDetailModal({ item, type, onClose }: MediaDetailMod
   }
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[60] flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
       {/* Modal Container */}
       <div className="bg-[#121212] border border-white/10 rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto scrollbar-hide shadow-2xl relative animate-scale-up text-gray-200">
         

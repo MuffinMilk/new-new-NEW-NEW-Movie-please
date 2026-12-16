@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { searchMulti, Movie, Show, getImageUrl } from '../lib/tmdb';
-import { Search as SearchIcon, X, Play, Info, Loader2 } from 'lucide-react';
+import { Search as SearchIcon, X, Play, Info, Loader2, Tv } from 'lucide-react';
 import MediaDetailModal from '../components/MediaDetailModal';
 import VideoPlayer from '../components/VideoPlayer';
 
 export default function Search() {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q') || searchParams.get('search') || '';
   const [inputValue, setInputValue] = useState(query);
@@ -70,7 +71,15 @@ export default function Search() {
           title={(playingItem as Movie).title || (playingItem as Show).name || 'Title'}
           type={(playingItem as Movie).title ? 'movie' : 'show'}
           tmdbId={playingItem.id}
-          backdropPath={playingItem.backdrop_path}
+          releaseYear={
+            (playingItem as Movie).release_date
+              ? (playingItem as Movie).release_date.split('-')[0]
+              : (playingItem as Show).first_air_date
+              ? (playingItem as Show).first_air_date.split('-')[0]
+              : undefined
+          }
+          backdropPath={playingItem.backdrop_path || undefined}
+          posterPath={playingItem.poster_path || undefined}
           onClose={() => setPlayingItem(null)}
         />
       )}
@@ -148,17 +157,26 @@ export default function Search() {
                     {topResult.overview || 'A sardonic teen worker robot gone rogue befriends N, an excitable optimistic disassembly drone sent to destroy her, creating what we can assume is a very bad relationship for mankind.'}
                   </p>
 
-                  <div className="flex items-center gap-3 pt-2">
+                  <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button 
                       onClick={() => setPlayingItem(topResult)}
-                      className="flex items-center gap-2 px-6 py-2.5 bg-white hover:bg-gray-200 text-black font-extrabold text-xs rounded-xl shadow-lg transition-all"
+                      className="flex items-center gap-2 px-6 py-2.5 bg-white hover:bg-gray-200 text-black font-extrabold text-xs rounded-xl shadow-lg transition-all cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-black" />
                       <span>Play</span>
                     </button>
+                    {!(topResult as Movie).title && (
+                      <button
+                        onClick={() => navigate(`/show/${topResult.id}`)}
+                        className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all cursor-pointer"
+                      >
+                        <Tv className="w-4 h-4" />
+                        <span>Episodes</span>
+                      </button>
+                    )}
                     <button 
                       onClick={() => setSelectedItem(topResult)}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all"
+                      className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all cursor-pointer"
                     >
                       <Info className="w-4 h-4" />
                       <span>Details</span>
