@@ -1,18 +1,23 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ShowDetails, getShowDetails, getSeasonDetails, getImageUrl, getMediaLogo } from '../lib/tmdb';
+import { ShowDetails, EpisodeItem, getShowDetails, getSeasonDetails, getImageUrl, getMediaLogo } from '../lib/tmdb';
 import { saveToContinueWatching } from '../lib/storage';
-import { ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, Loader2, Check } from 'lucide-react';
+import { getWatchHistory } from '../lib/watchHistory';
+import { ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, Loader2, ArrowUpDown } from 'lucide-react';
 import VideoPlayer from '../components/VideoPlayer';
 
-interface Episode {
-  id: number;
-  episode_number: number;
-  name: string;
-  overview?: string;
-  still_path?: string | null;
-  air_date?: string;
-  runtime?: number;
+function getSortedSeasonNumbers(data: ShowDetails | null): number[] {
+  if (!data) return [];
+  if (Array.isArray(data.seasons) && data.seasons.length > 0) {
+    const regular = data.seasons
+      .filter((s) => s && Number(s.season_number) > 0)
+      .sort((a, b) => Number(a.season_number) - Number(b.season_number));
+    const nonEmpty = regular.filter((s) => Number(s.episode_count) > 0);
+    const chosen = nonEmpty.length > 0 ? nonEmpty : regular;
+    return Array.from(new Set(chosen.map((s) => Number(s.season_number))));
+  }
+  const total = Math.max(0, Number(data.number_of_seasons) || 0);
+  return Array.from({ length: total }, (_, i) => i + 1);
 }
 
 export default function Show() {
@@ -23,11 +28,14 @@ export default function Show() {
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
-  const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
+  const [airingEpisodes, setAiringEpisodes] = useState<EpisodeItem[]>([]);
+  const [hasPackagingOrder, setHasPackagingOrder] = useState(false);
+  const [episodeOrder, setEpisodeOrder] = useState<'official' | 'airing'>('official');
   const [loading, setLoading] = useState(true);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeEpisode, setActiveEpisode] = useState<Episode | null>(null);
+  const [activeEpisode, setActiveEpisode] = useState<EpisodeItem | null>(null);
   const [filterUnwatched, setFilterUnwatched] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
@@ -35,71 +43,109 @@ export default function Show() {
   const seasonsNavRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchShow = async () => {
-      if (!id) return;
+      if (!id) {
+        setShow(null);
+        setEpisodes([]);
+        setAiringEpisodes([]);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
+      setLoadingEpisodes(false);
       setError(null);
+      setShow(null);
+      setLogoUrl(null);
       setLogoFailed(false);
+      setEpisodes([]);
+      setAiringEpisodes([]);
+      setHasPackagingOrder(false);
+      setEpisodeOrder('official');
+      setActiveEpisode(null);
+      setSearchQuery('');
+      setShowSearch(false);
+      setSelectedSeason(1);
+
       try {
         const data = await getShowDetails(id);
+        if (cancelled || String(data.id) !== String(id)) return;
+
+        const validSeasons = getSortedSeasonNumbers(data);
+        setSelectedSeason(validSeasons[0] ?? 1);
         setShow(data);
         saveToContinueWatching(data);
 
-        // Extract or fetch official logo image
-        const logo = data.images?.logos?.find((l: any) => l.iso_639_1 === 'en')?.file_path || data.images?.logos?.[0]?.file_path;
+        const logo =
+          data.images?.logos?.find((l: any) => l.iso_639_1 === 'en')?.file_path ||
+          data.images?.logos?.[0]?.file_path;
         if (logo) {
           setLogoUrl(logo);
         } else {
-          getMediaLogo(data.id, 'tv').then(l => {
-            if (l) setLogoUrl(l);
+          getMediaLogo(data.id, 'tv').then((l) => {
+            if (!cancelled && l) setLogoUrl(l);
           });
         }
-      } catch (err) {
-        setError('Failed to load show details.');
+      } catch {
+        if (!cancelled) {
+          setError('Failed to load show details.');
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     fetchShow();
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   useEffect(() => {
+    if (!id || !show || String(show.id) !== String(id)) return;
+    let cancelled = false;
+
     const fetchSeason = async () => {
-      if (!id) return;
       setLoadingEpisodes(true);
+      setEpisodes([]);
+      setAiringEpisodes([]);
+      setHasPackagingOrder(false);
+      setActiveEpisode(null);
       try {
-        const seasonData = await getSeasonDetails(id, selectedSeason);
-        if (seasonData && seasonData.episodes && seasonData.episodes.length > 0) {
+        const seasonData = await getSeasonDetails(show.id, selectedSeason);
+        if (cancelled) return;
+        if (seasonData && Array.isArray(seasonData.episodes) && seasonData.episodes.length > 0) {
           setEpisodes(seasonData.episodes);
+          setAiringEpisodes(
+            Array.isArray(seasonData.airingEpisodes) ? seasonData.airingEpisodes : seasonData.episodes
+          );
+          setHasPackagingOrder(Boolean(seasonData.hasPackagingOrder));
         } else {
-          // Generate sample episodes if TMDB returns empty
-          const fallbackEps: Episode[] = Array.from({ length: 8 }, (_, i) => ({
-            id: i + 101,
-            episode_number: i + 1,
-            name: i === 0 
-              ? "It's for the sake of the investigation...!" 
-              : i === 1 
-              ? "Do it in the car...?!" 
-              : i === 2 
-              ? "My body feels so weak...!" 
-              : `Episode ${i + 1}`,
-            runtime: 6,
-            air_date: `Oct ${i * 7 + 1}, 2023`,
-            still_path: show?.backdrop_path || show?.poster_path || null,
-          }));
-          setEpisodes(fallbackEps);
+          setEpisodes([]);
+          setAiringEpisodes([]);
+          setHasPackagingOrder(false);
         }
       } catch (err) {
         console.error('Failed to fetch season episodes:', err);
+        if (!cancelled) {
+          setEpisodes([]);
+          setAiringEpisodes([]);
+          setHasPackagingOrder(false);
+        }
       } finally {
-        setLoadingEpisodes(false);
+        if (!cancelled) {
+          setLoadingEpisodes(false);
+        }
       }
     };
 
-    if (show) {
-      fetchSeason();
-    }
+    fetchSeason();
+    return () => {
+      cancelled = true;
+    };
   }, [id, selectedSeason, show]);
 
   if (loading) {
@@ -125,11 +171,7 @@ export default function Show() {
   }
 
   const releaseYear = show.first_air_date ? show.first_air_date.split('-')[0] : '2023';
-  const totalSeasons = show.number_of_seasons || (show.seasons ? show.seasons.length : 1);
-
-  const seasonsToDisplay = show.seasons && show.seasons.length > 0
-    ? show.seasons.filter(s => s.season_number > 0).map(s => s.season_number)
-    : Array.from({ length: totalSeasons }, (_, i) => i + 1);
+  const seasonsToDisplay = getSortedSeasonNumbers(show);
 
   const scrollSeasonsLeft = () => {
     if (seasonsNavRef.current) {
@@ -143,9 +185,36 @@ export default function Show() {
     }
   };
 
-  const filteredEpisodes = episodes.filter((ep) => {
-    if (searchQuery.trim() && !ep.name.toLowerCase().includes(searchQuery.toLowerCase())) {
-      return false;
+  const displayedEpisodes =
+    episodeOrder === 'airing' && hasPackagingOrder && airingEpisodes.length > 0
+      ? airingEpisodes
+      : episodes;
+
+  const watchHistory = filterUnwatched ? getWatchHistory() : [];
+
+  const filteredEpisodes = displayedEpisodes.filter((ep) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const numMatch = String(ep.episode_number).includes(q) || `e${ep.episode_number}` === q;
+      const nameMatch = ep.name.toLowerCase().includes(q);
+      const codeMatch = (ep.production_code || '').toLowerCase().includes(q);
+      if (!numMatch && !nameMatch && !codeMatch) {
+        return false;
+      }
+    }
+    if (filterUnwatched) {
+      const targetSeason = ep.tmdb_season_number ?? selectedSeason;
+      const targetEpisode = ep.tmdb_episode_number ?? ep.episode_number;
+      const item = watchHistory.find(
+        (h) =>
+          String(h.id) === String(show.id) &&
+          h.type === 'show' &&
+          h.season === targetSeason &&
+          h.episode === targetEpisode
+      );
+      if (item && item.duration > 0 && item.currentTime / item.duration >= 0.85) {
+        return false;
+      }
     }
     return true;
   });
@@ -155,26 +224,30 @@ export default function Show() {
       {/* Video Player Modal */}
       {activeEpisode && (
         <VideoPlayer
+          key={`${show.id}-${activeEpisode.tmdb_season_number ?? selectedSeason}-${activeEpisode.tmdb_episode_number ?? activeEpisode.episode_number}`}
           title={`${show.name} - S${selectedSeason} E${activeEpisode.episode_number}: ${activeEpisode.name}`}
+          showName={show.name}
           type="show"
           tmdbId={show.id}
           releaseYear={releaseYear}
-          season={selectedSeason}
-          episode={activeEpisode.episode_number}
+          season={activeEpisode.tmdb_season_number ?? selectedSeason}
+          episode={activeEpisode.tmdb_episode_number ?? activeEpisode.episode_number}
           backdropPath={activeEpisode.still_path || show.backdrop_path || undefined}
           posterPath={show.poster_path || undefined}
           onClose={() => setActiveEpisode(null)}
         />
       )}
 
-      {/* Floating Back Arrow (Top Left, Matching Screenshot 3) */}
-      <button
-        onClick={() => navigate(-1)}
-        className="fixed top-5 left-5 z-50 bg-[#1e1e22]/80 hover:bg-[#28282e] text-white p-2.5 rounded-full border border-white/15 backdrop-blur-md cursor-pointer transition-all shadow-2xl hover:scale-105"
-        title="Go Back"
-      >
-        <ChevronLeft className="w-5 h-5" />
-      </button>
+      {/* Floating Back Arrow (Hidden while VideoPlayer is open so it cannot hijack player Back clicks) */}
+      {!activeEpisode && (
+        <button
+          onClick={() => navigate(-1)}
+          className="fixed top-5 left-5 z-30 bg-[#1e1e22]/80 hover:bg-[#28282e] text-white p-2.5 rounded-full border border-white/15 backdrop-blur-md cursor-pointer transition-all shadow-2xl hover:scale-105"
+          title="Go Back"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+      )}
 
       {/* Background Hero Image with Dark Gradient Backdrop */}
       <div className="absolute top-0 left-0 right-0 h-[480px] overflow-hidden -z-0 opacity-25 pointer-events-none">
@@ -218,7 +291,7 @@ export default function Show() {
           </div>
 
           {/* Filters & Search Row */}
-          <div className="flex items-center justify-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             {/* Unwatched Filter Pill */}
             <button
               onClick={() => setFilterUnwatched(!filterUnwatched)}
@@ -231,6 +304,19 @@ export default function Show() {
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>Unwatched</span>
             </button>
+
+            {hasPackagingOrder && (
+              <button
+                onClick={() =>
+                  setEpisodeOrder((prev) => (prev === 'official' ? 'airing' : 'official'))
+                }
+                className="flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold border bg-[#18181c]/80 hover:bg-[#222228] text-gray-300 hover:text-white border-white/15 transition-all cursor-pointer"
+                title="Switch between Official Packaging Order and TMDB Airing Order"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-sky-400" />
+                <span>{episodeOrder === 'official' ? 'Official Order' : 'Airing Order'}</span>
+              </button>
+            )}
 
             {/* Search Toggle Icon */}
             <button
@@ -317,7 +403,7 @@ export default function Show() {
 
               return (
                 <div
-                  key={ep.id}
+                  key={`${show.id}-${selectedSeason}-${ep.episode_number}`}
                   onClick={() => setActiveEpisode(ep)}
                   className="group flex flex-col space-y-2.5 cursor-pointer"
                 >
@@ -348,8 +434,8 @@ export default function Show() {
 
                     {/* Badges & Runtime Row */}
                     <div className="flex items-center gap-2 pt-0.5 text-[11px] text-gray-400 font-semibold">
-                      <span>{ep.runtime || 6} min</span>
-                      {ep.air_date && <span>• {ep.air_date}</span>}
+                      {ep.runtime ? <span>{ep.runtime} min</span> : null}
+                      {ep.air_date && <span>{ep.runtime ? `• ${ep.air_date}` : ep.air_date}</span>}
                       <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-bold text-gray-300 border border-white/10">
                         HD
                       </span>
@@ -364,7 +450,11 @@ export default function Show() {
           </div>
         ) : (
           <div className="text-center py-16 text-gray-400">
-            <p className="font-semibold text-sm">No episodes found matching your criteria.</p>
+            <p className="font-semibold text-sm">
+              {searchQuery.trim()
+                ? 'No episodes found matching your criteria.'
+                : 'No episodes available for this season yet.'}
+            </p>
           </div>
         )}
       </div>

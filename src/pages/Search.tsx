@@ -1,11 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { searchMulti, Movie, Show, getImageUrl } from '../lib/tmdb';
-import { Search as SearchIcon, X, Play, Info, Loader2 } from 'lucide-react';
+import { Search as SearchIcon, X, Play, Info, Loader2, Tv } from 'lucide-react';
 import MediaDetailModal from '../components/MediaDetailModal';
 import VideoPlayer from '../components/VideoPlayer';
 
+function getItemMediaType(item: Movie | Show): 'movie' | 'show' {
+  const mediaType = (item as any)?.media_type;
+  if (mediaType === 'movie') return 'movie';
+  if (mediaType === 'tv' || mediaType === 'show') return 'show';
+  return 'title' in item && Boolean((item as Movie).title) ? 'movie' : 'show';
+}
+
 export default function Search() {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q') || searchParams.get('search') || '';
   const [inputValue, setInputValue] = useState(query);
@@ -22,19 +30,27 @@ export default function Search() {
       return;
     }
 
+    let cancelled = false;
     const fetchResults = async () => {
       setLoading(true);
       try {
         const data = await searchMulti(query);
-        setResults(data);
+        if (!cancelled) {
+          setResults(data);
+        }
       } catch (err) {
         console.error(err);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     fetchResults();
+    return () => {
+      cancelled = true;
+    };
   }, [query]);
 
   const handleClear = () => {
@@ -57,20 +73,31 @@ export default function Search() {
     <div className="min-h-screen pt-28 px-4 sm:px-8 pb-16 max-w-[1500px] mx-auto text-gray-200">
       {/* Detail Modal */}
       {selectedItem && (
-        <MediaDetailModal 
+        <MediaDetailModal
+          key={`${getItemMediaType(selectedItem)}-${selectedItem.id}`}
           item={selectedItem}
-          type={(selectedItem as Movie).title ? 'movie' : 'show'}
+          type={getItemMediaType(selectedItem)}
           onClose={() => setSelectedItem(null)}
         />
       )}
 
       {/* Video Player */}
       {playingItem && (
-        <VideoPlayer 
+        <VideoPlayer
+          key={`${getItemMediaType(playingItem)}-${playingItem.id}`}
           title={(playingItem as Movie).title || (playingItem as Show).name || 'Title'}
-          type={(playingItem as Movie).title ? 'movie' : 'show'}
+          showName={getItemMediaType(playingItem) === 'show' ? (playingItem as Show).name : undefined}
+          type={getItemMediaType(playingItem)}
           tmdbId={playingItem.id}
-          backdropPath={playingItem.backdrop_path}
+          releaseYear={
+            (playingItem as Movie).release_date
+              ? (playingItem as Movie).release_date.split('-')[0]
+              : (playingItem as Show).first_air_date
+              ? (playingItem as Show).first_air_date.split('-')[0]
+              : undefined
+          }
+          backdropPath={playingItem.backdrop_path || undefined}
+          posterPath={playingItem.poster_path || undefined}
           onClose={() => setPlayingItem(null)}
         />
       )}
@@ -148,17 +175,26 @@ export default function Search() {
                     {topResult.overview || 'A sardonic teen worker robot gone rogue befriends N, an excitable optimistic disassembly drone sent to destroy her, creating what we can assume is a very bad relationship for mankind.'}
                   </p>
 
-                  <div className="flex items-center gap-3 pt-2">
+                  <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button 
                       onClick={() => setPlayingItem(topResult)}
-                      className="flex items-center gap-2 px-6 py-2.5 bg-white hover:bg-gray-200 text-black font-extrabold text-xs rounded-xl shadow-lg transition-all"
+                      className="flex items-center gap-2 px-6 py-2.5 bg-white hover:bg-gray-200 text-black font-extrabold text-xs rounded-xl shadow-lg transition-all cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-black" />
                       <span>Play</span>
                     </button>
+                    {!(topResult as Movie).title && (
+                      <button
+                        onClick={() => navigate(`/show/${topResult.id}`)}
+                        className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all cursor-pointer"
+                      >
+                        <Tv className="w-4 h-4" />
+                        <span>Episodes</span>
+                      </button>
+                    )}
                     <button 
                       onClick={() => setSelectedItem(topResult)}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all"
+                      className="flex items-center gap-2 px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl border border-white/10 transition-all cursor-pointer"
                     >
                       <Info className="w-4 h-4" />
                       <span>Details</span>
@@ -178,8 +214,8 @@ export default function Search() {
                 const year = (item as Movie).release_date ? (item as Movie).release_date.split('-')[0] : (item as Show).first_air_date ? (item as Show).first_air_date.split('-')[0] : '2024';
 
                 return (
-                  <div 
-                    key={item.id}
+                  <div
+                    key={`${getItemMediaType(item)}-${item.id}`}
                     onClick={() => setSelectedItem(item)}
                     className="group cursor-pointer space-y-2"
                   >

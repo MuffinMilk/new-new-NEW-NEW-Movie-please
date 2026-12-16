@@ -212,9 +212,19 @@ export default function SourcesDrawer({
                       )}
 
                       {item.status === 'available' && isDirect && (
-                        <span className="inline-flex items-center gap-1.5 text-sky-400 font-medium">
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-medium ${
+                            item.hasBurnedInSubtitles
+                              ? 'text-amber-400/90'
+                              : 'text-sky-400'
+                          }`}
+                        >
                           <MonitorPlay className="w-3.5 h-3.5" />
-                          <span>Custom Player</span>
+                          <span>
+                            {item.hasBurnedInSubtitles
+                              ? 'Custom Player · Burned-in subs'
+                              : 'Custom Player'}
+                          </span>
                         </span>
                       )}
 

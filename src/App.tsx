@@ -12,9 +12,11 @@ import Anime from './pages/Anime';
 import Live from './pages/Live';
 import Channel from './pages/Channel';
 import AnnouncementsModal from './components/AnnouncementsModal';
+import { useTvNavigation } from './hooks/useTvNavigation';
 
 export default function App() {
   const [showProfileSelector, setShowProfileSelector] = useState(true);
+  useTvNavigation();
 
   return (
     <Router>

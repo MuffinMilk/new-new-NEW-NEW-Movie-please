@@ -27,6 +27,7 @@ export interface SourceScanResult {
   directStreamUrl?: string;
   latencyMs?: number;
   shielded?: boolean;
+  hasBurnedInSubtitles?: boolean;
   reason?: string;
 }
 

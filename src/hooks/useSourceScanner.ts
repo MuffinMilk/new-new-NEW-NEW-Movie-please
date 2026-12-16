@@ -35,12 +35,14 @@ function createInitialResults(
 
 function getTier(r: SourceScanResult): number {
   if (r.status === 'available') {
-    if (r.playbackMode === 'direct') return 0;
-    if (!r.shielded) return 1;
+    if (r.playbackMode === 'direct') {
+      return r.hasBurnedInSubtitles ? 3 : 0;
+    }
+    if (!r.shielded && !r.isFrench) return 1;
     return 2;
   }
-  if (r.status === 'checking') return 3;
-  return 4;
+  if (r.status === 'checking') return 4;
+  return 5;
 }
 
 export function useSourceScanner({
@@ -50,7 +52,9 @@ export function useSourceScanner({
   episode,
   enabled = true,
 }: UseSourceScannerParams) {
+  const targetScanKey = tmdbId ? `${type}:${tmdbId}:${season}:${episode}` : '';
   const [scanTrigger, setScanTrigger] = useState(0);
+  const [resultsScanKey, setResultsScanKey] = useState<string>(targetScanKey);
   const [resultsMap, setResultsMap] = useState<Record<string, SourceScanResult>>(() =>
     createInitialResults(type, tmdbId, season, episode)
   );
@@ -86,6 +90,7 @@ export function useSourceScanner({
     }
 
     hasAutoSelectedRef.current = false;
+    setResultsScanKey(targetScanKey);
     setAutoSelectedResult(null);
     setScanError(null);
     setScannedCount(0);
@@ -117,11 +122,12 @@ export function useSourceScanner({
     let hasAttemptedDirectRetry = false;
     let bestUnshieldedEmbed: SourceScanResult | null = null;
     let bestShieldedEmbed: SourceScanResult | null = null;
+    let bestBurnedInDirect: SourceScanResult | null = null;
     const directSourceIds = new Set(
       sources.filter((s) => s.directCapable).map((s) => s.id)
     );
     const finishedDirectIds = new Set<string>();
-    let foundDirectViaSse = false;
+    let foundCleanDirectViaSse = false;
 
     const commitAutoSelection = (chosen: SourceScanResult) => {
       if (hasAutoSelectedRef.current || isDisposed) return;
@@ -159,18 +165,22 @@ export function useSourceScanner({
         };
         if (isDisposed || !Array.isArray(payload.results)) return false;
 
-        let firstDirect: SourceScanResult | null = null;
+        let firstCleanDirect: SourceScanResult | null = null;
         const patch: Record<string, SourceScanResult> = {};
         for (const item of payload.results) {
           patch[item.sourceId] = item;
-          if (item.status === 'available' && item.playbackMode === 'direct' && !firstDirect) {
-            firstDirect = item;
+          if (item.status === 'available' && item.playbackMode === 'direct') {
+            if (!item.hasBurnedInSubtitles && !firstCleanDirect) {
+              firstCleanDirect = item;
+            } else if (item.hasBurnedInSubtitles && !bestBurnedInDirect) {
+              bestBurnedInDirect = item;
+            }
           }
         }
         setResultsMap((prev) => ({ ...prev, ...patch }));
-        if (firstDirect) {
+        if (firstCleanDirect) {
           if (!hasAutoSelectedRef.current) {
-            commitAutoSelection(firstDirect);
+            commitAutoSelection(firstCleanDirect);
           }
           return true;
         }
@@ -270,16 +280,21 @@ export function useSourceScanner({
         }
 
         const nextMap: Record<string, SourceScanResult> = {};
-        let firstDirect: SourceScanResult | null = null;
+        let firstCleanDirect: SourceScanResult | null = null;
+        let firstBurnedInDirect: SourceScanResult | null = null;
         let firstUnshielded: SourceScanResult | null = null;
         let firstShielded: SourceScanResult | null = null;
 
         for (const item of payload.results) {
           nextMap[item.sourceId] = item;
           if (item.status === 'available') {
-            if (item.playbackMode === 'direct' && !firstDirect) {
-              firstDirect = item;
-            } else if (!item.shielded && !firstUnshielded) {
+            if (item.playbackMode === 'direct') {
+              if (!item.hasBurnedInSubtitles && !firstCleanDirect) {
+                firstCleanDirect = item;
+              } else if (item.hasBurnedInSubtitles && !firstBurnedInDirect) {
+                firstBurnedInDirect = item;
+              }
+            } else if (!item.shielded && !item.isFrench && !firstUnshielded) {
               firstUnshielded = item;
             } else if (!firstShielded) {
               firstShielded = item;
@@ -287,10 +302,17 @@ export function useSourceScanner({
           }
         }
 
+        if (firstBurnedInDirect && !bestBurnedInDirect) {
+          bestBurnedInDirect = firstBurnedInDirect;
+        }
+
         setResultsMap((prev) => ({ ...prev, ...nextMap }));
         setScannedCount(payload.results.length);
 
-        if (!firstDirect && (firstUnshielded || firstShielded)) {
+        if (
+          !firstCleanDirect &&
+          (firstUnshielded || firstShielded || firstBurnedInDirect)
+        ) {
           await runDirectOnlyRetry();
         }
 
@@ -301,7 +323,12 @@ export function useSourceScanner({
           stepTimerRef.current = null;
         }
 
-        const best = firstDirect || firstUnshielded || firstShielded;
+        const best =
+          firstCleanDirect ||
+          firstUnshielded ||
+          firstShielded ||
+          firstBurnedInDirect ||
+          bestBurnedInDirect;
         if (best) {
           commitAutoSelection(best);
         } else {
@@ -335,15 +362,24 @@ export function useSourceScanner({
             finishedDirectIds.add(result.sourceId);
           }
 
-          if (result.status === 'available' && result.playbackMode === 'direct') {
-            foundDirectViaSse = true;
+          if (
+            result.status === 'available' &&
+            result.playbackMode === 'direct' &&
+            !result.hasBurnedInSubtitles
+          ) {
+            foundCleanDirectViaSse = true;
           }
 
           if (!hasAutoSelectedRef.current && result.status === 'available') {
             if (result.playbackMode === 'direct') {
-              commitAutoSelection(result);
-              return;
-            } else if (!result.shielded) {
+              if (!result.hasBurnedInSubtitles) {
+                commitAutoSelection(result);
+                return;
+              }
+              if (!bestBurnedInDirect) {
+                bestBurnedInDirect = result;
+              }
+            } else if (!result.shielded && !result.isFrench) {
               if (!bestUnshieldedEmbed) {
                 bestUnshieldedEmbed = result;
                 const delayMs =
@@ -369,7 +405,7 @@ export function useSourceScanner({
         } else if (data.type === 'done') {
           es.close();
           const finalize = async () => {
-            if (!foundDirectViaSse && !isDisposed) {
+            if (!foundCleanDirectViaSse && !isDisposed) {
               await runDirectOnlyRetry();
             }
             if (isDisposed) return;
@@ -384,6 +420,8 @@ export function useSourceScanner({
                 commitAutoSelection(bestUnshieldedEmbed);
               } else if (bestShieldedEmbed) {
                 commitAutoSelection(bestShieldedEmbed);
+              } else if (bestBurnedInDirect) {
+                commitAutoSelection(bestBurnedInDirect);
               }
             }
           };
@@ -414,6 +452,8 @@ export function useSourceScanner({
           commitAutoSelection(bestUnshieldedEmbed);
         } else if (bestShieldedEmbed) {
           commitAutoSelection(bestShieldedEmbed);
+        } else if (bestBurnedInDirect) {
+          commitAutoSelection(bestBurnedInDirect);
         } else {
           setScanError('Source scanner connection interrupted.');
         }
@@ -435,9 +475,16 @@ export function useSourceScanner({
     };
   }, [tmdbId, type, season, episode, enabled, scanTrigger]);
 
+  const isStale = Boolean(tmdbId) && resultsScanKey !== targetScanKey;
+  const freshInitialMap = useMemo(
+    () => (isStale ? createInitialResults(type, tmdbId, season, episode) : null),
+    [isStale, type, tmdbId, season, episode]
+  );
+  const effectiveResultsMap = freshInitialMap ?? resultsMap;
+
   const orderedResults = useMemo(() => {
     const indexById = new Map(sources.map((s, idx) => [s.id, idx]));
-    const values = Object.values(resultsMap) as SourceScanResult[];
+    const values = Object.values(effectiveResultsMap) as SourceScanResult[];
     return values.sort((a, b) => {
       const tierDiff = getTier(a) - getTier(b);
       if (tierDiff !== 0) return tierDiff;
@@ -450,7 +497,7 @@ export function useSourceScanner({
       }
       return (indexById.get(a.sourceId) ?? 0) - (indexById.get(b.sourceId) ?? 0);
     });
-  }, [resultsMap]);
+  }, [effectiveResultsMap]);
 
   const availableCount = useMemo(
     () => orderedResults.filter((r) => r.status === 'available').length,
@@ -471,17 +518,19 @@ export function useSourceScanner({
   );
 
   return {
-    resultsMap,
+    scanKey: targetScanKey,
+    isScanReady: !isStale,
+    resultsMap: effectiveResultsMap,
     orderedResults,
-    isScanning,
+    isScanning: isStale ? Boolean(tmdbId && enabled) : isScanning,
     totalSources: sources.length,
-    scannedCount,
+    scannedCount: isStale ? 0 : scannedCount,
     availableCount,
     directCount,
     unavailableCount,
-    statusMessage,
-    autoSelectedResult,
-    scanError,
+    statusMessage: isStale ? `Loading ${sources[0]?.name || 'sources'}...` : statusMessage,
+    autoSelectedResult: isStale ? null : autoSelectedResult,
+    scanError: isStale ? null : scanError,
     rescan,
   };
 }

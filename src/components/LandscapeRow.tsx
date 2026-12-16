@@ -15,6 +15,7 @@ function LandscapeCard({ item }: { item: Movie | Show; key?: React.Key }) {
 
   useEffect(() => {
     let isMounted = true;
+    setLogoUrl(null);
     getMediaLogo(item.id, isMovie ? 'movie' : 'show').then((logo) => {
       if (isMounted && logo) setLogoUrl(logo);
     });

@@ -9,6 +9,7 @@ import { Movie, Show, getImageUrl, getRecommendations, getMediaLogo, getMovieDet
 import VideoPlayer from './VideoPlayer';
 
 interface MediaDetailModalProps {
+  key?: React.Key;
   item: Movie | Show | null;
   type: 'movie' | 'show';
   onClose: () => void;
@@ -28,46 +29,66 @@ export default function MediaDetailModal({ item, type, onClose }: MediaDetailMod
 
   useEffect(() => {
     setActiveItem(item);
+    setLogoUrl(null);
+    setTrailerKey(null);
+    setRecommendations([]);
+    setShowTrailerModal(false);
+    setIsPlayingVideo(false);
   }, [item]);
 
   useEffect(() => {
+    if (!activeItem) return;
+    let cancelled = false;
+    setLogoUrl(null);
+    setTrailerKey(null);
+
     const fetchFullDetails = async () => {
-      if (!activeItem) return;
       try {
-        if (type === 'movie') {
-          const details = await getMovieDetails(activeItem.id.toString());
-          const logo = details.images?.logos?.[0]?.file_path;
-          if (logo) setLogoUrl(logo);
-          const trailer = details.videos?.results?.find(v => v.type === 'Trailer' && v.site === 'YouTube')
-            || details.videos?.results?.find(v => v.site === 'YouTube');
-          if (trailer) setTrailerKey(trailer.key);
-        } else {
-          const details = await getShowDetails(activeItem.id.toString());
-          const logo = details.images?.logos?.[0]?.file_path;
-          if (logo) setLogoUrl(logo);
-          const trailer = details.videos?.results?.find(v => v.type === 'Trailer' && v.site === 'YouTube')
-            || details.videos?.results?.find(v => v.site === 'YouTube');
-          if (trailer) setTrailerKey(trailer.key);
-        }
+        const details =
+          type === 'movie'
+            ? await getMovieDetails(activeItem.id.toString())
+            : await getShowDetails(activeItem.id.toString());
+        if (cancelled) return;
+        const logo =
+          details.images?.logos?.find((l: any) => l.iso_639_1 === 'en')?.file_path ||
+          details.images?.logos?.[0]?.file_path ||
+          null;
+        setLogoUrl(logo);
+        const trailer =
+          details.videos?.results?.find((v) => v.type === 'Trailer' && v.site === 'YouTube') ||
+          details.videos?.results?.find((v) => v.site === 'YouTube') ||
+          null;
+        setTrailerKey(trailer ? trailer.key : null);
       } catch (err) {
         console.error('Failed to fetch media details/logo:', err);
       }
     };
 
     fetchFullDetails();
+    return () => {
+      cancelled = true;
+    };
   }, [activeItem, type]);
 
   useEffect(() => {
+    if (!activeItem) return;
+    let cancelled = false;
+    setRecommendations([]);
+
     const fetchRecs = async () => {
-      if (!activeItem) return;
       try {
         const data = await getRecommendations(activeItem.id, type);
-        setRecommendations(data.filter(r => r.poster_path).slice(0, 6));
+        if (!cancelled) {
+          setRecommendations(data.filter((r) => r.poster_path).slice(0, 6));
+        }
       } catch (err) {
         console.error(err);
       }
     };
     fetchRecs();
+    return () => {
+      cancelled = true;
+    };
   }, [activeItem, type]);
 
   if (!activeItem) return null;
@@ -89,8 +110,10 @@ export default function MediaDetailModal({ item, type, onClose }: MediaDetailMod
 
   if (isPlayingVideo) {
     return (
-      <VideoPlayer 
+      <VideoPlayer
+        key={`${type}-${currentItem.id}`}
         title={title}
+        showName={type === 'show' ? title : undefined}
         type={type}
         tmdbId={currentItem.id}
         releaseYear={releaseYear}
@@ -102,7 +125,7 @@ export default function MediaDetailModal({ item, type, onClose }: MediaDetailMod
   }
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[60] flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
       {/* Modal Container */}
       <div className="bg-[#121212] border border-white/10 rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto scrollbar-hide shadow-2xl relative animate-scale-up text-gray-200">
         

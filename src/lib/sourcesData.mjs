@@ -1,8 +1,8 @@
 export const sources = [
-  { id: 'vidsrcbuzz', name: 'VidSrcBuzz', isFrench: false, directCapable: true, url: 'https://vidsrc.buzz/embed/movie/{id}', tvUrl: 'https://vidsrc.buzz/embed/tv/{id}/{season}/{episode}' },
   { id: 'vidprime', name: 'VidPrime', isFrench: false, directCapable: true, url: 'https://vidprime.top/movie/{id}', tvUrl: 'https://vidprime.top/tv/{id}/{season}/{episode}' },
   { id: 'moviesapi', name: 'MoviesAPI', isFrench: false, directCapable: true, url: 'https://moviesapi.to/movie/{id}', tvUrl: 'https://moviesapi.to/tv/{id}/{season}/{episode}' },
   { id: 'vidrock', name: 'VidRock', isFrench: false, directCapable: true, url: 'https://vidrock.net/movie/{id}', tvUrl: 'https://vidrock.net/tv/{id}/{season}/{episode}' },
+  { id: 'vidsrcbuzz', name: 'VidSrcBuzz', isFrench: false, directCapable: true, url: 'https://vidsrc.buzz/embed/movie/{id}', tvUrl: 'https://vidsrc.buzz/embed/tv/{id}/{season}/{episode}' },
   { id: 'vidembuzz', name: 'VidEm', isFrench: false, directCapable: true, url: 'https://videm.buzz/embed/movie/{id}', tvUrl: 'https://videm.buzz/embed/tv/{id}/{season}/{episode}' },
   { id: '2embed', name: '2Embed', isFrench: false, directCapable: true, url: 'https://www.2embed.skin/movie/{id}', tvUrl: 'https://www.2embed.skin/tv/{id}/{season}/{episode}' },
   { id: 'vidlink', name: 'VidLink', isFrench: false, url: 'https://vidlink.pro/movie/{id}', tvUrl: 'https://vidlink.pro/tv/{id}/{season}/{episode}' },

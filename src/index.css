@@ -32,3 +32,21 @@ body {
   animation: scaleX 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   transform-origin: center;
 }
+
+video::cue,
+video::cue-region {
+  color: transparent !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  text-shadow: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+video::-webkit-media-text-track-container,
+video::-webkit-media-text-track-display,
+video::-webkit-media-text-track-display-backdrop {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+}

@@ -13,7 +13,6 @@ import {
   Minimize,
   Tv,
   Sparkles,
-  Subtitles,
   Gauge,
   RefreshCw,
   HelpCircle,
@@ -41,7 +40,9 @@ import SourcesDrawer from './SourcesDrawer';
 import { saveWatchProgress, getWatchHistory } from '../lib/watchHistory';
 
 interface VideoPlayerProps {
+  key?: React.Key;
   title: string;
+  showName?: string;
   type: 'movie' | 'show';
   tmdbId?: number | string;
   releaseYear?: string;
@@ -66,6 +67,7 @@ const SPEED_OPTIONS = [
 
 export default function VideoPlayer({
   title,
+  showName,
   type,
   tmdbId,
   releaseYear,
@@ -80,6 +82,26 @@ export default function VideoPlayer({
 }: VideoPlayerProps) {
   const [currentSeason, setCurrentSeason] = useState<number>(season || 1);
   const [currentEpisode, setCurrentEpisode] = useState<number>(episode || 1);
+  const currentScanKey = tmdbId ? `${type}:${tmdbId}:${currentSeason}:${currentEpisode}` : 'live';
+
+  useEffect(() => {
+    setCurrentSeason(season || 1);
+    setCurrentEpisode(episode || 1);
+  }, [tmdbId, season, episode]);
+
+  const displayTitle = useMemo(() => {
+    if (type !== 'show') return title;
+    const initialSeason = season || 1;
+    const initialEpisode = episode || 1;
+    if (currentSeason === initialSeason && currentEpisode === initialEpisode) {
+      return title;
+    }
+    const baseName =
+      (showName && showName.trim()) ||
+      title.replace(/\s*-\s*S\d+\s*E\d+(?::.*)?$/i, '').trim() ||
+      title;
+    return `${baseName} - S${currentSeason} E${currentEpisode}`;
+  }, [type, title, showName, season, episode, currentSeason, currentEpisode]);
   const [selectedSource, setSelectedSource] = useState<Source>(sources[0]);
   const [activeLiveServer, setActiveLiveServer] = useState<{
     name: string;
@@ -99,6 +121,7 @@ export default function VideoPlayer({
   const [walkthroughStep, setWalkthroughStep] = useState(0);
 
   const {
+    isScanReady,
     resultsMap,
     orderedResults,
     isScanning,
@@ -124,35 +147,49 @@ export default function VideoPlayer({
     setHasLaunchedPlayback(false);
     setForceSourcePlayer(false);
     setFallbackNotice(null);
+    setSelectedSource(sources[0]);
   }, [tmdbId, type, currentSeason, currentEpisode]);
 
   useEffect(() => {
-    if (!tmdbId || !autoSelectedResult || hasUserPickedSource) return;
+    if (!tmdbId || !isScanReady || !autoSelectedResult || hasUserPickedSource) return;
     const matched = sources.find((s) => s.id === autoSelectedResult.sourceId);
     if (matched) {
       setSelectedSource(matched);
       setForceSourcePlayer(autoSelectedResult.playbackMode !== 'direct');
       setHasLaunchedPlayback(true);
+      if (
+        autoSelectedResult.playbackMode === 'direct' &&
+        autoSelectedResult.hasBurnedInSubtitles
+      ) {
+        showNotice('Only a copy with burned-in subtitles was available.');
+      }
     }
-  }, [tmdbId, autoSelectedResult, hasUserPickedSource]);
+  }, [tmdbId, isScanReady, autoSelectedResult, hasUserPickedSource]);
 
   useEffect(() => {
-    if (!tmdbId || hasUserPickedSource) return;
-    const firstDirect = orderedResults.find(
-      (r) => r.status === 'available' && r.playbackMode === 'direct'
+    if (!tmdbId || !isScanReady || hasUserPickedSource) return;
+    const firstCleanDirect = orderedResults.find(
+      (r) =>
+        r.status === 'available' &&
+        r.playbackMode === 'direct' &&
+        !r.hasBurnedInSubtitles &&
+        !failedDirectIdsRef.current.has(r.sourceId)
     );
-    if (firstDirect) {
-      const matched = sources.find((s) => s.id === firstDirect.sourceId);
+    if (firstCleanDirect) {
+      const matched = sources.find((s) => s.id === firstCleanDirect.sourceId);
       if (matched && (forceSourcePlayer || selectedSource.id !== matched.id)) {
         const currentActiveResult = resultsMap[selectedSource.id];
-        if (!currentActiveResult || currentActiveResult.playbackMode !== 'direct') {
+        const isAlreadyCleanDirect =
+          currentActiveResult?.playbackMode === 'direct' &&
+          !currentActiveResult.hasBurnedInSubtitles;
+        if (!isAlreadyCleanDirect) {
           setSelectedSource(matched);
           setForceSourcePlayer(false);
           setHasLaunchedPlayback(true);
         }
       }
     }
-  }, [orderedResults, tmdbId, hasUserPickedSource, forceSourcePlayer, selectedSource.id, resultsMap]);
+  }, [orderedResults, tmdbId, isScanReady, hasUserPickedSource, forceSourcePlayer, selectedSource.id, resultsMap]);
 
   const activeScanResult: SourceScanResult | undefined = tmdbId
     ? resultsMap[selectedSource.id]
@@ -160,6 +197,7 @@ export default function VideoPlayer({
 
   const directStreamUrl = useMemo(() => {
     if (tmdbId) {
+      if (!isScanReady) return undefined;
       if (
         activeScanResult?.playbackMode === 'direct' &&
         isSafePlayableStreamUrl(activeScanResult.directStreamUrl)
@@ -173,10 +211,11 @@ export default function VideoPlayer({
         ? activeLiveServer.url
         : initialVideoUrl;
     return isSafePlayableStreamUrl(liveStream) ? liveStream : undefined;
-  }, [tmdbId, activeScanResult, activeLiveServer, initialVideoUrl]);
+  }, [tmdbId, isScanReady, activeScanResult, activeLiveServer, initialVideoUrl]);
 
   const embedPlayerUrl = useMemo(() => {
     if (tmdbId) {
+      if (!isScanReady) return undefined;
       const candidate =
         activeScanResult?.embedUrl ||
         buildSourceEmbedUrl(
@@ -195,6 +234,7 @@ export default function VideoPlayer({
     return isSafeHttpUrl(liveEmbed) ? liveEmbed : undefined;
   }, [
     tmdbId,
+    isScanReady,
     activeScanResult,
     selectedSource,
     type,
@@ -219,7 +259,6 @@ export default function VideoPlayer({
   const [showSettings, setShowSettings] = useState(false);
   const [quality, setQuality] = useState('Auto');
   const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
-  const [subtitles, setSubtitles] = useState('Off');
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -308,29 +347,33 @@ export default function VideoPlayer({
 
     const videoEl = videoRef.current;
     let hls: Hls | null = null;
+    let isEffectActive = true;
     setCurrentTime(0);
     setDuration(0);
+    setIsPlaying(false);
     setHasStartedPlaying(false);
     setIsStreamBuffering(true);
     setHlsLevels([]);
     setQuality('Auto');
 
     const handleFatalStreamError = (httpStatus?: number) => {
+      if (!isEffectActive) return;
       setIsStreamBuffering(false);
       failedDirectIdsRef.current.add(selectedSource.id);
       const latestResults = orderedResultsRef.current;
-      const nextDirect = latestResults.find(
+      const nextCleanDirect = latestResults.find(
         (r) =>
           r.status === 'available' &&
           r.playbackMode === 'direct' &&
+          !r.hasBurnedInSubtitles &&
           !failedDirectIdsRef.current.has(r.sourceId)
       );
-      if (nextDirect) {
-        const found = sources.find((s) => s.id === nextDirect.sourceId);
+      if (nextCleanDirect) {
+        const found = sources.find((s) => s.id === nextCleanDirect.sourceId);
         if (found) {
           setSelectedSource(found);
           setForceSourcePlayer(false);
-          showNotice(`Switched direct stream to ${nextDirect.name}`);
+          showNotice(`Switched direct stream to ${nextCleanDirect.name}`);
           return;
         }
       }
@@ -353,6 +396,22 @@ export default function VideoPlayer({
           return;
         }
       }
+      const nextBurnedInDirect = latestResults.find(
+        (r) =>
+          r.status === 'available' &&
+          r.playbackMode === 'direct' &&
+          r.hasBurnedInSubtitles &&
+          !failedDirectIdsRef.current.has(r.sourceId)
+      );
+      if (nextBurnedInDirect) {
+        const found = sources.find((s) => s.id === nextBurnedInDirect.sourceId);
+        if (found) {
+          setSelectedSource(found);
+          setForceSourcePlayer(false);
+          showNotice('Switched to backup copy (burned-in subtitles)');
+          return;
+        }
+      }
       if (canSwitchToSource) {
         setForceSourcePlayer(true);
         showNotice(
@@ -368,11 +427,32 @@ export default function VideoPlayer({
           lowLatencyMode: false,
           backBufferLength: 60,
           maxBufferLength: 30,
+          enableWebVTT: false,
+          enableIMSC1: false,
+          enableCEA708Captions: false,
+          renderTextTracksNatively: false,
         });
+        hls.subtitleDisplay = false;
+        hls.subtitleTrack = -1;
         hlsRef.current = hls;
+        const suppressHlsSubtitles = () => {
+          if (!isEffectActive || !hls) return;
+          hls.subtitleDisplay = false;
+          if (hls.subtitleTrack !== -1) {
+            hls.subtitleTrack = -1;
+          }
+          disableAllTextTracks(videoEl);
+        };
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, suppressHlsSubtitles);
+        hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, suppressHlsSubtitles);
+        hls.on(Hls.Events.LEVEL_SWITCHED, suppressHlsSubtitles);
         hls.loadSource(directStreamUrl);
         hls.attachMedia(videoEl);
         hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          if (!isEffectActive) return;
+          hls!.subtitleDisplay = false;
+          hls!.subtitleTrack = -1;
+          disableAllTextTracks(videoEl);
           const parsedLevels = (data.levels || [])
             .map((lvl, idx) => ({
               index: idx,
@@ -386,13 +466,18 @@ export default function VideoPlayer({
           videoEl.playbackRate = playbackSpeed;
           videoEl
             .play()
-            .then(() => setIsPlaying(true))
+            .then(() => {
+              if (isEffectActive) setIsPlaying(true);
+            })
             .catch(() => {
+              if (!isEffectActive) return;
               videoEl.muted = true;
               setIsMuted(true);
               videoEl
                 .play()
-                .then(() => setIsPlaying(true))
+                .then(() => {
+                  if (isEffectActive) setIsPlaying(true);
+                })
                 .catch(() => {});
             });
         });
@@ -414,12 +499,20 @@ export default function VideoPlayer({
     }
 
     return () => {
+      isEffectActive = false;
       if (hls) {
         hls.destroy();
       }
       hlsRef.current = null;
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      } catch {
+        // Ignore media teardown errors
+      }
     };
-  }, [usingCustomPlayer, directStreamUrl, selectedSource.id, selectedSource.name, canSwitchToSource]);
+  }, [currentScanKey, usingCustomPlayer, directStreamUrl, selectedSource.id, selectedSource.name, canSwitchToSource]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -538,20 +631,26 @@ export default function VideoPlayer({
     if (!videoEl) return;
     const handleEnterPiP = () => setIsPip(true);
     const handleLeavePiP = () => setIsPip(false);
+    const handleTextTracksChange = () => disableAllTextTracks(videoEl);
+    disableAllTextTracks(videoEl);
     videoEl.addEventListener('enterpictureinpicture', handleEnterPiP);
     videoEl.addEventListener('leavepictureinpicture', handleLeavePiP);
+    videoEl.textTracks?.addEventListener('addtrack', handleTextTracksChange);
+    videoEl.textTracks?.addEventListener('change', handleTextTracksChange);
     return () => {
       videoEl.removeEventListener('enterpictureinpicture', handleEnterPiP);
       videoEl.removeEventListener('leavepictureinpicture', handleLeavePiP);
+      videoEl.textTracks?.removeEventListener('addtrack', handleTextTracksChange);
+      videoEl.textTracks?.removeEventListener('change', handleTextTracksChange);
     };
   }, [usingCustomPlayer, directStreamUrl]);
 
   const handleClose = () => {
-    if (tmdbId && videoRef.current && videoRef.current.currentTime > 2) {
+    if (tmdbId && isScanReady && videoRef.current && videoRef.current.currentTime > 2) {
       saveWatchProgress({
         id: tmdbId,
         type,
-        title,
+        title: displayTitle,
         poster_path: posterPath,
         backdrop_path: backdropPath,
         release_date: releaseYear,
@@ -574,6 +673,7 @@ export default function VideoPlayer({
       <div className="absolute inset-0 bg-black flex items-center justify-center">
         {hasLaunchedPlayback && usingCustomPlayer && directStreamUrl ? (
           <video
+            key={`${currentScanKey}-${selectedSource.id}-${directStreamUrl}`}
             ref={videoRef}
             src={
               !directStreamUrl.toLowerCase().includes('.m3u8')
@@ -589,19 +689,21 @@ export default function VideoPlayer({
               setIsPlaying(true);
               setHasStartedPlaying(true);
               setIsStreamBuffering(false);
+              if (videoRef.current) disableAllTextTracks(videoRef.current);
             }}
             onPlaying={() => {
               setIsPlaying(true);
               setHasStartedPlaying(true);
               setIsStreamBuffering(false);
+              if (videoRef.current) disableAllTextTracks(videoRef.current);
             }}
             onPause={() => {
               setIsPlaying(false);
-              if (tmdbId && videoRef.current && videoRef.current.currentTime > 2) {
+              if (tmdbId && isScanReady && videoRef.current && videoRef.current.currentTime > 2) {
                 saveWatchProgress({
                   id: tmdbId,
                   type,
-                  title,
+                  title: displayTitle,
                   poster_path: posterPath,
                   backdrop_path: backdropPath,
                   release_date: releaseYear,
@@ -638,6 +740,7 @@ export default function VideoPlayer({
                 videoRef.current.volume = volume;
                 videoRef.current.muted = isMuted;
                 videoRef.current.playbackRate = playbackSpeed;
+                disableAllTextTracks(videoRef.current);
                 videoElPlaySafe(videoRef.current, () => setIsMuted(true));
               }
             }}
@@ -645,11 +748,11 @@ export default function VideoPlayer({
               if (videoRef.current) {
                 const cur = videoRef.current.currentTime;
                 setCurrentTime(cur);
-                if (tmdbId && cur > 2 && videoRef.current.duration) {
+                if (tmdbId && isScanReady && cur > 2 && videoRef.current.duration) {
                   saveWatchProgress({
                     id: tmdbId,
                     type,
-                    title,
+                    title: displayTitle,
                     poster_path: posterPath,
                     backdrop_path: backdropPath,
                     release_date: releaseYear,
@@ -665,18 +768,47 @@ export default function VideoPlayer({
               setIsStreamBuffering(false);
               failedDirectIdsRef.current.add(selectedSource.id);
               const latestResults = orderedResultsRef.current;
-              const nextDirect = latestResults.find(
+              const nextCleanDirect = latestResults.find(
                 (r) =>
                   r.status === 'available' &&
                   r.playbackMode === 'direct' &&
+                  !r.hasBurnedInSubtitles &&
                   !failedDirectIdsRef.current.has(r.sourceId)
               );
-              if (nextDirect) {
-                const found = sources.find((s) => s.id === nextDirect.sourceId);
+              if (nextCleanDirect) {
+                const found = sources.find((s) => s.id === nextCleanDirect.sourceId);
                 if (found) {
                   setSelectedSource(found);
                   setForceSourcePlayer(false);
-                  showNotice(`Switched direct stream to ${nextDirect.name}`);
+                  showNotice(`Switched direct stream to ${nextCleanDirect.name}`);
+                  return;
+                }
+              }
+              const fallbackEmbed = latestResults.find(
+                (r) => r.status === 'available' && r.playbackMode === 'embed'
+              );
+              if (fallbackEmbed) {
+                const found = sources.find((s) => s.id === fallbackEmbed.sourceId);
+                if (found) {
+                  setSelectedSource(found);
+                  setForceSourcePlayer(true);
+                  showNotice(`Switched to ${fallbackEmbed.name} source player`);
+                  return;
+                }
+              }
+              const nextBurnedInDirect = latestResults.find(
+                (r) =>
+                  r.status === 'available' &&
+                  r.playbackMode === 'direct' &&
+                  r.hasBurnedInSubtitles &&
+                  !failedDirectIdsRef.current.has(r.sourceId)
+              );
+              if (nextBurnedInDirect) {
+                const found = sources.find((s) => s.id === nextBurnedInDirect.sourceId);
+                if (found) {
+                  setSelectedSource(found);
+                  setForceSourcePlayer(false);
+                  showNotice('Switched to backup copy (burned-in subtitles)');
                   return;
                 }
               }
@@ -695,7 +827,7 @@ export default function VideoPlayer({
             className="w-full h-full border-0 relative z-10 bg-black"
             allowFullScreen={true}
             allow="autoplay; fullscreen *; encrypted-media; picture-in-picture; accelerometer; gyroscope"
-            title={`${title} - ${selectedSource.name}`}
+            title={`${displayTitle} - ${selectedSource.name}`}
           />
         ) : null}
       </div>
@@ -786,7 +918,7 @@ export default function VideoPlayer({
 
           <div className="flex flex-col min-w-0">
             <h1 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">
-              {title}
+              {displayTitle}
             </h1>
             <span className="text-xs text-gray-400 font-medium flex items-center gap-1.5 truncate">
               {!tmdbId ? (
@@ -1070,24 +1202,6 @@ export default function VideoPlayer({
                     <span>Quality</span>
                   </div>
                   <span className="text-gray-400">{quality}</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    const subOptions = ['Off', 'English', 'Spanish', 'French'];
-                    const next =
-                      subOptions[
-                        (subOptions.indexOf(subtitles) + 1) % subOptions.length
-                      ];
-                    setSubtitles(next);
-                  }}
-                  className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-white/10 text-gray-200 transition-colors text-xs font-semibold cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Subtitles className="w-4 h-4 text-emerald-400" />
-                    <span>Subtitles</span>
-                  </div>
-                  <span className="text-gray-400">{subtitles}</span>
                 </button>
 
                 <button
@@ -1532,4 +1646,19 @@ function videoElPlaySafe(el: HTMLVideoElement, onMutedFallback: () => void) {
     onMutedFallback();
     el.play().catch(() => {});
   });
+}
+
+function disableAllTextTracks(el: HTMLVideoElement) {
+  const tracks = el.textTracks;
+  if (tracks) {
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].mode !== 'disabled') {
+        tracks[i].mode = 'disabled';
+      }
+    }
+  }
+  const trackElements = el.querySelectorAll('track');
+  if (trackElements.length > 0) {
+    trackElements.forEach((node) => node.remove());
+  }
 }

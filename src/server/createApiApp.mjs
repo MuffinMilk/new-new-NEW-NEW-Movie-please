@@ -245,11 +245,34 @@ function extractAssignedJsonObject(html, marker) {
   return null;
 }
 
+const HARDSUB_LABEL_REGEX =
+  /(?:^|[^a-z0-9])(hardsub(?:bed)?|subbed|engsub|english\s+sub|korsub|chisub|hcsub|hc|vnh\d*|pep\d*|sub)(?:[^a-z0-9]|$)/i;
+const HARDSUB_HOST_REGEX = /(^|\.)goodstream\./i;
+const HARDSUB_PATH_REGEX =
+  /(?:^|[^a-z0-9])(hardsub(?:bed)?|subbed|engsub|korsub|chisub|hcsub)(?:[^a-z0-9]|$)/i;
+
+function isHardsubLabel(label) {
+  if (typeof label !== 'string' || !label) return false;
+  return HARDSUB_LABEL_REGEX.test(label);
+}
+
+function isHardsubStreamUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (HARDSUB_HOST_REGEX.test(parsed.hostname)) return true;
+    return HARDSUB_PATH_REGEX.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function scoreBuzzServer(srv) {
   const name = (srv.name || '').toLowerCase();
   const lang = (srv.lang || '').toLowerCase();
   if (name.includes('vny') || name.includes('vnr')) return 99;
   if (name.includes('mp4') || name.includes('mkv')) return 50;
+  if (isHardsubLabel(name)) return 10;
   if (lang.includes('english') || name.includes('english')) return 1;
   if (!lang && !/(hindi|tamil|telugu|dub|spanish|french)/i.test(name)) return 2;
   return 20;
@@ -403,7 +426,15 @@ async function verifyAndWrapHlsPlaylist(
     refererUrl,
     originUrl
   );
-  return `/api/stream/hls?token=${encodeURIComponent(signedToken)}&.m3u8`;
+  const hardsub =
+    isHardsubStreamUrl(playlistUrl) ||
+    isHardsubStreamUrl(finalMasterUrl) ||
+    isHardsubStreamUrl(mediaPlaylistUrl) ||
+    isHardsubStreamUrl(firstSegUrl);
+  return {
+    url: `/api/stream/hls?token=${encodeURIComponent(signedToken)}&.m3u8`,
+    hardsub,
+  };
 }
 
 async function extractBuzzDirectStream(
@@ -440,6 +471,23 @@ async function extractBuzzDirectStream(
   const qObj = extractAssignedJsonObject(html, 'var Q =');
   if (!qObj) return undefined;
 
+  const expectedBuzzType = type === 'movie' ? 'movie' : 'tv';
+  if (typeof qObj.type === 'string' && qObj.type.toLowerCase() !== expectedBuzzType) {
+    return undefined;
+  }
+  if (type === 'show') {
+    const returnedSeason =
+      qObj.s !== undefined ? Number(qObj.s) : qObj.season !== undefined ? Number(qObj.season) : null;
+    const returnedEpisode =
+      qObj.e !== undefined ? Number(qObj.e) : qObj.episode !== undefined ? Number(qObj.episode) : null;
+    if (
+      (returnedSeason !== null && Number.isFinite(returnedSeason) && returnedSeason !== season) ||
+      (returnedEpisode !== null && Number.isFinite(returnedEpisode) && returnedEpisode !== episode)
+    ) {
+      return undefined;
+    }
+  }
+
   const ssr = qObj.ssr;
   const tokenT = typeof qObj.t === 'string' ? qObj.t : '';
   if (!tokenT || ssr?.status !== 'ok' || !Array.isArray(ssr.servers) || ssr.servers.length === 0) {
@@ -451,13 +499,19 @@ async function extractBuzzDirectStream(
     .sort((a, b) => scoreBuzzServer(a) - scoreBuzzServer(b))
     .filter((s) => scoreBuzzServer(s) < 50);
 
-  const candidates =
-    startCandidateIndex > 0 && ranked.length > startCandidateIndex
-      ? [...ranked.slice(startCandidateIndex), ...ranked.slice(0, startCandidateIndex)].slice(0, 4)
-      : ranked.slice(0, 4);
+  const clean = ranked.filter((s) => !isHardsubLabel(s.name));
+  const hardsub = ranked.filter((s) => isHardsubLabel(s.name));
+  const rotatedClean =
+    startCandidateIndex > 0 && clean.length > startCandidateIndex
+      ? [...clean.slice(startCandidateIndex), ...clean.slice(0, startCandidateIndex)]
+      : clean;
+  const candidates = [...rotatedClean, ...hardsub].slice(0, 5);
+  let firstHardsub;
 
   for (const srv of candidates) {
     if (signal.aborted) break;
+    const labelHardsub = isHardsubLabel(srv.name);
+    if (labelHardsub && firstHardsub) break;
     try {
       const playApiUrl = `${apiBase}?a=play&ref=${encodeURIComponent(srv.ref)}&t=${encodeURIComponent(tokenT)}`;
       const playRes = await fetchSafeExternal(playApiUrl, {
@@ -483,20 +537,97 @@ async function extractBuzzDirectStream(
         resolvedStream.includes('.m3u8') ||
         resolvedStream.includes('/_stream')
       ) {
-        const proxied = await verifyAndWrapHlsPlaylist(
+        const wrapped = await verifyAndWrapHlsPlaylist(
           resolvedStream,
           targetEmbedUrl,
           undefined,
           signal
         );
-        if (proxied) return proxied;
+        if (wrapped) {
+          const isHardsub =
+            labelHardsub ||
+            isHardsubStreamUrl(resolvedStream) ||
+            wrapped.hardsub;
+          if (!isHardsub) {
+            return { url: wrapped.url, hardsub: false };
+          }
+          if (!firstHardsub) {
+            firstHardsub = { url: wrapped.url, hardsub: true };
+          }
+        }
       }
     } catch {
       // Try next server candidate
     }
   }
 
-  return undefined;
+  return firstHardsub;
+}
+
+const VERIFIED_PAIRED_SHOW_IDS = new Set(['387']);
+const SEASON_ALIGNMENT_CACHE_TTL_MS = 60 * 60 * 1000;
+const SEASON_ALIGNMENT_CACHE_MAX = 200;
+const seasonAlignmentCache = new Map();
+
+function getCachedSeasonAlignment(cacheKey) {
+  const entry = seasonAlignmentCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    seasonAlignmentCache.delete(cacheKey);
+    return null;
+  }
+  return entry.mode;
+}
+
+function setCachedSeasonAlignment(cacheKey, mode) {
+  if (seasonAlignmentCache.size >= SEASON_ALIGNMENT_CACHE_MAX) {
+    const oldestKey = seasonAlignmentCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      seasonAlignmentCache.delete(oldestKey);
+    }
+  }
+  seasonAlignmentCache.set(cacheKey, {
+    mode,
+    expiresAt: Date.now() + SEASON_ALIGNMENT_CACHE_TTL_MS,
+  });
+}
+
+async function probeBuzzEpisodeExists(tmdbId, season, episode, signal) {
+  for (const host of ['https://videm.buzz', 'https://vidsrc.buzz']) {
+    if (signal.aborted) return null;
+    try {
+      const targetUrl = `${host}/embed/tv/${tmdbId}/${season}/${episode}`;
+      const res = await fetchSafeExternal(targetUrl, {
+        method: 'GET',
+        signal,
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          Referer: 'https://www.2embed.skin/',
+        },
+      });
+      if (res.status >= 400) continue;
+      const html = await res.text();
+      const qObj = extractAssignedJsonObject(html, 'var Q =');
+      if (!qObj) continue;
+      const returnedSeason =
+        qObj.s !== undefined ? Number(qObj.s) : qObj.season !== undefined ? Number(qObj.season) : null;
+      const returnedEpisode =
+        qObj.e !== undefined ? Number(qObj.e) : qObj.episode !== undefined ? Number(qObj.episode) : null;
+      if (
+        (returnedSeason !== null && Number.isFinite(returnedSeason) && returnedSeason !== season) ||
+        (returnedEpisode !== null && Number.isFinite(returnedEpisode) && returnedEpisode !== episode)
+      ) {
+        return false;
+      }
+      const ssr = qObj.ssr;
+      return Boolean(ssr?.status === 'ok' && Array.isArray(ssr.servers) && ssr.servers.length > 0);
+    } catch {
+      // Try next host
+    }
+  }
+  return null;
 }
 
 const MOVIESAPI_PLAYER_KEY =
@@ -537,23 +668,45 @@ async function extractMoviesApiDirectStream(
 
   if (!data?.result || !Array.isArray(data.sources)) return undefined;
 
-  for (const item of data.sources.slice(0, 4)) {
+  const orderedSources = [...data.sources]
+    .sort((a, b) => {
+      const labelA = `${a?.label || ''} ${a?.name || ''} ${a?.language || ''} ${a?.title || ''}`;
+      const labelB = `${b?.label || ''} ${b?.name || ''} ${b?.language || ''} ${b?.title || ''}`;
+      const hardA = isHardsubLabel(labelA) || isHardsubStreamUrl(a?.url) ? 1 : 0;
+      const hardB = isHardsubLabel(labelB) || isHardsubStreamUrl(b?.url) ? 1 : 0;
+      return hardA - hardB;
+    })
+    .slice(0, 4);
+
+  let firstHardsub;
+  for (const item of orderedSources) {
     if (signal.aborted) break;
     if (!item?.url) continue;
+    const itemLabel = `${item?.label || ''} ${item?.name || ''} ${item?.language || ''} ${item?.title || ''}`;
+    const hintHardsub = isHardsubLabel(itemLabel) || isHardsubStreamUrl(item.url);
+    if (hintHardsub && firstHardsub) break;
     try {
-      const proxied = await verifyAndWrapHlsPlaylist(
+      const wrapped = await verifyAndWrapHlsPlaylist(
         item.url,
         'https://moviesapi.to/',
         'https://moviesapi.to',
         signal
       );
-      if (proxied) return proxied;
+      if (wrapped) {
+        const isHardsub = hintHardsub || wrapped.hardsub;
+        if (!isHardsub) {
+          return { url: wrapped.url, hardsub: false };
+        }
+        if (!firstHardsub) {
+          firstHardsub = { url: wrapped.url, hardsub: true };
+        }
+      }
     } catch {
       // Try next source
     }
   }
 
-  return undefined;
+  return firstHardsub;
 }
 
 async function extractVidPrimeDirectStream(
@@ -568,6 +721,7 @@ async function extractVidPrimeDirectStream(
       ? `https://vidprime.top/api/vidora/v1/movie/${tmdbId}`
       : `https://vidprime.top/api/vidora/v1/tv/${tmdbId}/${season}/${episode}`;
 
+  let firstHardsub;
   for (const sourceKey of ['h5kq', 'vjej']) {
     if (signal.aborted) break;
     try {
@@ -587,22 +741,43 @@ async function extractVidPrimeDirectStream(
       const data = await res.json().catch(() => null);
       if (!data?.result || !Array.isArray(data.sources)) continue;
 
-      for (const item of data.sources.slice(0, 3)) {
+      const orderedSources = [...data.sources]
+        .sort((a, b) => {
+          const labelA = `${a?.label || ''} ${a?.name || ''} ${a?.language || ''} ${a?.title || ''}`;
+          const labelB = `${b?.label || ''} ${b?.name || ''} ${b?.language || ''} ${b?.title || ''}`;
+          const hardA = isHardsubLabel(labelA) || isHardsubStreamUrl(a?.url) ? 1 : 0;
+          const hardB = isHardsubLabel(labelB) || isHardsubStreamUrl(b?.url) ? 1 : 0;
+          return hardA - hardB;
+        })
+        .slice(0, 3);
+
+      for (const item of orderedSources) {
         if (!item?.url) continue;
-        const proxied = await verifyAndWrapHlsPlaylist(
+        const itemLabel = `${item?.label || ''} ${item?.name || ''} ${item?.language || ''} ${item?.title || ''}`;
+        const hintHardsub = isHardsubLabel(itemLabel) || isHardsubStreamUrl(item.url);
+        if (hintHardsub && firstHardsub) break;
+        const wrapped = await verifyAndWrapHlsPlaylist(
           item.url,
           'https://vidprime.top/',
           'https://vidprime.top',
           signal
         );
-        if (proxied) return proxied;
+        if (wrapped) {
+          const isHardsub = hintHardsub || wrapped.hardsub;
+          if (!isHardsub) {
+            return { url: wrapped.url, hardsub: false };
+          }
+          if (!firstHardsub) {
+            firstHardsub = { url: wrapped.url, hardsub: true };
+          }
+        }
       }
     } catch {
       // Try next server key
     }
   }
 
-  return undefined;
+  return firstHardsub;
 }
 
 function decryptVidRockToken(encrypted) {
@@ -662,6 +837,18 @@ async function extractVidRockDirectStream(
         !NON_ENGLISH_DUB_REGEX.test(info?.language || '')
     )
     .sort(([nameA, infoA], [nameB, infoB]) => {
+      const hardA = isHardsubLabel(
+        `${nameA} ${infoA?.label || ''} ${infoA?.language || ''}`
+      )
+        ? 1
+        : 0;
+      const hardB = isHardsubLabel(
+        `${nameB} ${infoB?.label || ''} ${infoB?.language || ''}`
+      )
+        ? 1
+        : 0;
+      if (hardA !== hardB) return hardA - hardB;
+
       const engA = (infoA?.language || '').toLowerCase() === 'english' ? 0 : 1;
       const engB = (infoB?.language || '').toLowerCase() === 'english' ? 0 : 1;
       if (engA !== engB) return engA - engB;
@@ -672,26 +859,42 @@ async function extractVidRockDirectStream(
     })
     .slice(0, 5);
 
-  for (const [, info] of entries) {
+  let firstHardsub;
+  for (const [name, info] of entries) {
     if (signal.aborted) break;
     if (!info?.url) continue;
+    const labelHardsub = isHardsubLabel(
+      `${name} ${info?.label || ''} ${info?.language || ''}`
+    );
+    if (labelHardsub && firstHardsub) break;
     const decryptedUrl = decryptVidRockToken(info.url);
     if (!decryptedUrl) continue;
 
     try {
-      const proxied = await verifyAndWrapHlsPlaylist(
+      const wrapped = await verifyAndWrapHlsPlaylist(
         decryptedUrl,
         'https://vidrock.net/',
         'https://vidrock.net',
         signal
       );
-      if (proxied) return proxied;
+      if (wrapped) {
+        const isHardsub =
+          labelHardsub ||
+          isHardsubStreamUrl(decryptedUrl) ||
+          wrapped.hardsub;
+        if (!isHardsub) {
+          return { url: wrapped.url, hardsub: false };
+        }
+        if (!firstHardsub) {
+          firstHardsub = { url: wrapped.url, hardsub: true };
+        }
+      }
     } catch {
       // Try next server
     }
   }
 
-  return undefined;
+  return firstHardsub;
 }
 
 async function extract123EmbedStream(
@@ -721,20 +924,45 @@ async function extract123EmbedStream(
   const srvJson = await srvRes.json().catch(() => null);
 
   if (Array.isArray(srvJson?.playlist) && srvJson.playlist.length > 0) {
-    for (const item of srvJson.playlist.slice(0, 3)) {
+    const orderedPlaylist = [...srvJson.playlist]
+      .sort((a, b) => {
+        const urlA = typeof a?.file === 'string' ? a.file : typeof a?.url === 'string' ? a.url : '';
+        const urlB = typeof b?.file === 'string' ? b.file : typeof b?.url === 'string' ? b.url : '';
+        const labelA = `${a?.title || ''} ${a?.label || ''} ${a?.name || ''}`;
+        const labelB = `${b?.title || ''} ${b?.label || ''} ${b?.name || ''}`;
+        const hardA = isHardsubLabel(labelA) || isHardsubStreamUrl(urlA) ? 1 : 0;
+        const hardB = isHardsubLabel(labelB) || isHardsubStreamUrl(urlB) ? 1 : 0;
+        return hardA - hardB;
+      })
+      .slice(0, 3);
+
+    let firstHardsubUrl;
+    for (const item of orderedPlaylist) {
       if (signal.aborted) break;
       const fileUrl = typeof item?.file === 'string' ? item.file : typeof item?.url === 'string' ? item.url : '';
+      const itemLabel = `${item?.title || ''} ${item?.label || ''} ${item?.name || ''}`;
+      const hintHardsub = isHardsubLabel(itemLabel) || isHardsubStreamUrl(fileUrl);
+      if (hintHardsub && firstHardsubUrl) break;
       if (fileUrl && !isUnsafeTargetUrl(fileUrl)) {
-        const proxied = await verifyAndWrapHlsPlaylist(
+        const wrapped = await verifyAndWrapHlsPlaylist(
           fileUrl,
           embedUrl,
           'https://play2.123embed.net',
           signal
         ).catch(() => undefined);
-        if (proxied) {
-          return { mode: 'direct', directStreamUrl: proxied };
+        if (wrapped) {
+          const isHardsub = hintHardsub || wrapped.hardsub;
+          if (!isHardsub) {
+            return { mode: 'direct', directStreamUrl: wrapped.url, hardsub: false };
+          }
+          if (!firstHardsubUrl) {
+            firstHardsubUrl = wrapped.url;
+          }
         }
       }
+    }
+    if (firstHardsubUrl) {
+      return { mode: 'direct', directStreamUrl: firstHardsubUrl, hardsub: true };
     }
     return { mode: 'embed' };
   }
@@ -751,14 +979,18 @@ async function extract123EmbedStream(
     }
     const directCandidate = extractDirectStreamUrl(innerHtml, srvJson.iframe);
     if (directCandidate) {
-      const proxied = await verifyAndWrapHlsPlaylist(
+      const wrapped = await verifyAndWrapHlsPlaylist(
         directCandidate,
         srvJson.iframe,
         undefined,
         signal
       ).catch(() => undefined);
-      if (proxied) {
-        return { mode: 'direct', directStreamUrl: proxied };
+      if (wrapped) {
+        const hardsub =
+          isHardsubStreamUrl(srvJson.iframe) ||
+          isHardsubStreamUrl(directCandidate) ||
+          wrapped.hardsub;
+        return { mode: 'direct', directStreamUrl: wrapped.url, hardsub };
       }
     }
     return { mode: 'embed' };
@@ -837,10 +1069,10 @@ async function probeSource(
       source.id === 'moviesapi' ||
       source.id === 'vidrock'
     ) {
-      let directProxyUrl;
+      let directResult;
 
       if (source.id === 'vidprime') {
-        directProxyUrl = await extractVidPrimeDirectStream(
+        directResult = await extractVidPrimeDirectStream(
           type,
           tmdbId,
           season,
@@ -848,7 +1080,7 @@ async function probeSource(
           controller.signal
         );
       } else if (source.id === 'moviesapi') {
-        directProxyUrl = await extractMoviesApiDirectStream(
+        directResult = await extractMoviesApiDirectStream(
           type,
           tmdbId,
           season,
@@ -856,7 +1088,7 @@ async function probeSource(
           controller.signal
         );
       } else if (source.id === 'vidrock') {
-        directProxyUrl = await extractVidRockDirectStream(
+        directResult = await extractVidRockDirectStream(
           type,
           tmdbId,
           season,
@@ -864,7 +1096,7 @@ async function probeSource(
           controller.signal
         );
       } else if (source.id === '2embed') {
-        directProxyUrl = await extractBuzzDirectStream(
+        const primary = await extractBuzzDirectStream(
           'https://vidsrc.buzz',
           type,
           tmdbId,
@@ -873,8 +1105,10 @@ async function probeSource(
           controller.signal,
           1
         );
-        if (!directProxyUrl) {
-          directProxyUrl = await extractBuzzDirectStream(
+        if (primary && !primary.hardsub) {
+          directResult = primary;
+        } else {
+          const secondary = await extractBuzzDirectStream(
             'https://videm.buzz',
             type,
             tmdbId,
@@ -883,11 +1117,13 @@ async function probeSource(
             controller.signal,
             0
           );
+          directResult =
+            secondary && !secondary.hardsub ? secondary : primary || secondary;
         }
       } else {
         const primaryHost =
           source.id === 'vidembuzz' ? 'https://videm.buzz' : 'https://vidsrc.buzz';
-        directProxyUrl = await extractBuzzDirectStream(
+        directResult = await extractBuzzDirectStream(
           primaryHost,
           type,
           tmdbId,
@@ -899,7 +1135,8 @@ async function probeSource(
       }
 
       const latencyMs = Date.now() - startedAt;
-      if (directProxyUrl) {
+      if (directResult?.url) {
+        const hasBurnedInSubtitles = Boolean(directResult.hardsub);
         return {
           sourceId: source.id,
           name: source.name,
@@ -907,9 +1144,12 @@ async function probeSource(
           status: 'available',
           playbackMode: 'direct',
           embedUrl,
-          directStreamUrl: directProxyUrl,
+          directStreamUrl: directResult.url,
+          hasBurnedInSubtitles,
           latencyMs,
-          reason: 'Direct HLS ready',
+          reason: hasBurnedInSubtitles
+            ? 'Direct HLS (burned-in subtitles)'
+            : 'Direct HLS ready',
         };
       }
 
@@ -999,6 +1239,7 @@ async function probeSource(
           controller.signal
         );
         if (outcome.mode === 'direct' && outcome.directStreamUrl) {
+          const hasBurnedInSubtitles = Boolean(outcome.hardsub);
           return {
             sourceId: source.id,
             name: source.name,
@@ -1007,8 +1248,11 @@ async function probeSource(
             playbackMode: 'direct',
             embedUrl,
             directStreamUrl: outcome.directStreamUrl,
+            hasBurnedInSubtitles,
             latencyMs: Date.now() - startedAt,
-            reason: 'Direct HLS ready',
+            reason: hasBurnedInSubtitles
+              ? 'Direct HLS (burned-in subtitles)'
+              : 'Direct HLS ready',
           };
         }
         if (outcome.mode === 'unavailable') {
@@ -1045,7 +1289,10 @@ async function probeSource(
         undefined,
         controller.signal
       ).catch(() => undefined);
-      if (wrapped) {
+      if (wrapped?.url) {
+        const hasBurnedInSubtitles = Boolean(
+          isHardsubStreamUrl(directStreamUrl) || wrapped.hardsub
+        );
         return {
           sourceId: source.id,
           name: source.name,
@@ -1053,9 +1300,12 @@ async function probeSource(
           status: 'available',
           playbackMode: 'direct',
           embedUrl,
-          directStreamUrl: wrapped,
+          directStreamUrl: wrapped.url,
+          hasBurnedInSubtitles,
           latencyMs: Date.now() - startedAt,
-          reason: 'Direct stream ready',
+          reason: hasBurnedInSubtitles
+            ? 'Direct stream (burned-in subtitles)'
+            : 'Direct stream ready',
         };
       }
     }
@@ -1198,14 +1448,38 @@ function rewriteHlsManifest(
     }
 
     if (trimmed.startsWith('#')) {
-      if (trimmed.startsWith('#EXT-X-STREAM-INF') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF')) {
-        nextLineIsPlaylist = true;
+      if (
+        (trimmed.startsWith('#EXT-X-MEDIA:') &&
+          /\bTYPE\s*=\s*(?:"(SUBTITLES|CLOSED-CAPTIONS)"|(SUBTITLES|CLOSED-CAPTIONS)\b)/i.test(
+            trimmed
+          )) ||
+        (trimmed.startsWith('#EXT-X-SESSION-DATA:') &&
+          /subtitle|caption/i.test(trimmed))
+      ) {
+        continue;
       }
 
-      if (trimmed.includes('URI="')) {
+      let processedTag = trimmed;
+      if (trimmed.startsWith('#EXT-X-STREAM-INF') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF')) {
+        const isIFrameStream = trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF');
+        nextLineIsPlaylist = !isIFrameStream;
+        processedTag = processedTag
+          .replace(/,?\s*SUBTITLES="[^"]*"/gi, '')
+          .replace(/,?\s*CLOSED-CAPTIONS="[^"]*"/gi, '')
+          .replace(/,?\s*CLOSED-CAPTIONS=NONE/gi, '')
+          .replace(/:,/, ':')
+          .replace(/,\s*$/, '');
+        if (!isIFrameStream) {
+          processedTag = processedTag.endsWith(':')
+            ? `${processedTag}CLOSED-CAPTIONS=NONE`
+            : `${processedTag},CLOSED-CAPTIONS=NONE`;
+        }
+      }
+
+      if (processedTag.includes('URI="')) {
         const isMetaPlaylist =
-          trimmed.startsWith('#EXT-X-MEDIA') || trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF');
-        const rewrittenTag = trimmed.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
+          processedTag.startsWith('#EXT-X-MEDIA') || processedTag.startsWith('#EXT-X-I-FRAME-STREAM-INF');
+        const rewrittenTag = processedTag.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
           const rewritten = rewritePlaylistLineUri(
             uriVal,
             manifestFinalUrl,
@@ -1217,7 +1491,7 @@ function rewriteHlsManifest(
         });
         output.push(rewrittenTag);
       } else {
-        output.push(line);
+        output.push(processedTag === trimmed ? line : processedTag);
       }
       continue;
     }
@@ -1429,6 +1703,77 @@ export function createApiRouter() {
       if (!res.headersSent) {
         res.status(502).end();
       }
+    }
+  });
+
+  router.get('/sources/season-alignment', async (req, res) => {
+    const rawTmdbId = typeof req.query.tmdbId === 'string' ? req.query.tmdbId.trim() : '';
+    const rawSeason = typeof req.query.season === 'string' ? req.query.season.trim() : '';
+    const rawPaired = typeof req.query.pairedCount === 'string' ? req.query.pairedCount.trim() : '';
+    const rawTotal = typeof req.query.rawCount === 'string' ? req.query.rawCount.trim() : '';
+
+    if (
+      !/^\d{1,10}$/.test(rawTmdbId) ||
+      !/^\d{1,3}$/.test(rawSeason) ||
+      !/^\d{1,3}$/.test(rawPaired) ||
+      !/^\d{1,3}$/.test(rawTotal)
+    ) {
+      res.status(400).json({ error: 'Invalid season alignment parameters.' });
+      return;
+    }
+
+    const season = Number.parseInt(rawSeason, 10);
+    const pairedCount = Number.parseInt(rawPaired, 10);
+    const rawCount = Number.parseInt(rawTotal, 10);
+    if (season < 1 || season > 999 || pairedCount < 1 || rawCount < 1) {
+      res.status(400).json({ error: 'Invalid season alignment bounds.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'private, max-age=300');
+
+    if (pairedCount >= rawCount) {
+      res.status(200).json({ mode: 'default', source: 'fallback' });
+      return;
+    }
+
+    if (VERIFIED_PAIRED_SHOW_IDS.has(rawTmdbId)) {
+      res.status(200).json({ mode: 'paired', source: 'verified' });
+      return;
+    }
+
+    const cacheKey = `${rawTmdbId}:${season}:${pairedCount}:${rawCount}`;
+    const cached = getCachedSeasonAlignment(cacheKey);
+    if (cached) {
+      res.status(200).json({ mode: cached, source: 'cache' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort('timeout'), 4500);
+    const onClose = () => controller.abort('client_closed');
+    req.on('close', onClose);
+
+    try {
+      const probeFurther = Math.min(rawCount, pairedCount + 3);
+      const [atPaired, afterPaired, further] = await Promise.all([
+        probeBuzzEpisodeExists(rawTmdbId, season, pairedCount, controller.signal),
+        probeBuzzEpisodeExists(rawTmdbId, season, pairedCount + 1, controller.signal),
+        probeFurther > pairedCount + 1
+          ? probeBuzzEpisodeExists(rawTmdbId, season, probeFurther, controller.signal)
+          : Promise.resolve(false),
+      ]);
+
+      const mode = atPaired === true && afterPaired === false && further === false ? 'paired' : 'default';
+      if (atPaired !== null) {
+        setCachedSeasonAlignment(cacheKey, mode);
+      }
+      res.status(200).json({ mode, source: atPaired === null ? 'fallback' : 'probed' });
+    } catch {
+      res.status(200).json({ mode: 'default', source: 'fallback' });
+    } finally {
+      clearTimeout(timeout);
+      req.off('close', onClose);
     }
   });
 

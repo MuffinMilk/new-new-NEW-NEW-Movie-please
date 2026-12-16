@@ -98,6 +98,7 @@ export default function ContinueWatchingRow() {
 
       {activeItem && (
         <VideoPlayer
+          key={`${activeItem.type}-${activeItem.id}-${activeItem.season || 1}-${activeItem.episode || 1}`}
           title={activeItem.title}
           type={activeItem.type}
           tmdbId={activeItem.id}
