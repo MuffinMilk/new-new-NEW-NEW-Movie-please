@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, X, Trash2, Download } from 'lucide-react';
-import TvApkModal from './TvApkModal';
+import { Plus, Check, X, User, Edit3, Trash2 } from 'lucide-react';
 
 export interface Profile {
   id: string;
@@ -45,7 +44,6 @@ export default function ProfileSelector({
   const [isAdding, setIsAdding] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [isManaging, setIsManaging] = useState(false);
-  const [showApkModal, setShowApkModal] = useState(false);
 
   const saveProfiles = (updated: Profile[]) => {
     setProfiles(updated);
@@ -87,10 +85,7 @@ export default function ProfileSelector({
   };
 
   return (
-    <div
-      data-tv-modal="true"
-      className="fixed inset-0 z-50 bg-gradient-to-b from-[#252528] via-[#141416] to-[#0d0d0f] text-white flex flex-col items-center justify-center p-4 sm:p-8 animate-fade-in select-none"
-    >
+    <div className="fixed inset-0 z-50 bg-gradient-to-b from-[#252528] via-[#141416] to-[#0d0d0f] text-white flex flex-col items-center justify-center p-4 sm:p-8 animate-fade-in select-none">
       <div className="w-full max-w-xl flex flex-col items-center text-center space-y-8">
         {/* Main Title & Subtitle */}
         <div className="space-y-3">
@@ -105,8 +100,7 @@ export default function ProfileSelector({
         {/* Profiles Horizontal List */}
         <div className="flex flex-wrap items-center justify-center gap-8 sm:gap-12 my-6">
           {profiles.map((profile) => (
-            <button
-              type="button"
+            <div
               key={profile.id}
               onClick={() => {
                 if (!isManaging) {
@@ -114,13 +108,13 @@ export default function ProfileSelector({
                   onSelectProfile(profile);
                 }
               }}
-              className="group flex flex-col items-center cursor-pointer relative rounded-2xl p-2 focus:outline-none"
+              className="group flex flex-col items-center cursor-pointer relative"
             >
               {/* Avatar Circle */}
               <div
                 className={`w-28 h-28 sm:w-32 sm:h-32 rounded-full ${
                   profile.avatarBg || 'bg-gradient-to-tr from-slate-200 to-slate-300 text-slate-800'
-                } flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover:scale-105 group-focus:scale-105 group-hover:ring-4 group-hover:ring-white/30 relative overflow-hidden`}
+                } flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover:scale-105 group-hover:ring-4 group-hover:ring-white/30 relative overflow-hidden`}
               >
                 <span className="text-4xl sm:text-5xl font-extrabold tracking-tight">
                   {profile.avatarText}
@@ -128,9 +122,7 @@ export default function ProfileSelector({
 
                 {/* Manage Delete Overlay */}
                 {isManaging && !profile.isDefault && (
-                  <span
-                    role="button"
-                    tabIndex={0}
+                  <button
                     onClick={(e) => {
                       e.stopPropagation();
                       handleDeleteProfile(profile.id);
@@ -138,7 +130,7 @@ export default function ProfileSelector({
                     className="absolute inset-0 bg-black/75 flex items-center justify-center text-red-400 hover:text-red-300 transition-colors"
                   >
                     <Trash2 className="w-8 h-8" />
-                  </span>
+                  </button>
                 )}
               </div>
 
@@ -146,30 +138,28 @@ export default function ProfileSelector({
               <span className="mt-3 text-sm font-semibold text-gray-200 group-hover:text-white transition-colors">
                 {profile.name}
               </span>
-            </button>
+            </div>
           ))}
 
           {/* Add Profile Icon */}
-          <button
-            type="button"
+          <div
             onClick={() => setIsAdding(true)}
-            className="group flex flex-col items-center cursor-pointer rounded-2xl p-2 focus:outline-none"
+            className="group flex flex-col items-center cursor-pointer"
           >
-            <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-[#1e1f24] hover:bg-[#282a32] border border-white/10 hover:border-white/30 text-gray-400 hover:text-white flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover:scale-105 group-focus:scale-105">
+            <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-[#1e1f24] hover:bg-[#282a32] border border-white/10 hover:border-white/30 text-gray-400 hover:text-white flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover:scale-105">
               <Plus className="w-12 h-12 stroke-[1.5]" />
             </div>
             <span className="mt-3 text-sm font-semibold text-gray-400 group-hover:text-white transition-colors">
               Add Profile
             </span>
-          </button>
+          </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+        <div className="flex items-center gap-3 pt-2">
           <button
-            type="button"
             onClick={() => setIsManaging(!isManaging)}
-            className={`min-h-[44px] px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer shadow-md whitespace-nowrap ${
+            className={`px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer shadow-md ${
               isManaging
                 ? 'bg-red-600/20 text-red-400 border-red-500/40 hover:bg-red-600/30'
                 : 'bg-[#1c1d22] hover:bg-[#26272e] text-gray-200 hover:text-white border-white/10'
@@ -179,7 +169,6 @@ export default function ProfileSelector({
           </button>
 
           <button
-            type="button"
             onClick={() => {
               if (onCancel) {
                 onCancel();
@@ -187,18 +176,9 @@ export default function ProfileSelector({
                 onSelectProfile(profiles[0]);
               }
             }}
-            className="min-h-[44px] bg-[#1c1d22] hover:bg-[#26272e] text-gray-200 hover:text-white text-xs sm:text-sm font-semibold px-5 py-2.5 rounded-2xl border border-white/10 transition-all cursor-pointer shadow-md whitespace-nowrap"
+            className="bg-[#1c1d22] hover:bg-[#26272e] text-gray-200 hover:text-white text-xs sm:text-sm font-semibold px-5 py-2.5 rounded-2xl border border-white/10 transition-all cursor-pointer shadow-md"
           >
             Cancel
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowApkModal(true)}
-            className="min-h-[44px] flex items-center gap-2 bg-white hover:bg-gray-200 text-black text-xs sm:text-sm font-bold px-5 py-2.5 rounded-2xl transition-all cursor-pointer shadow-md whitespace-nowrap"
-          >
-            <Download className="w-4 h-4" />
-            <span>APK Download</span>
           </button>
         </div>
       </div>
@@ -254,8 +234,6 @@ export default function ProfileSelector({
           </div>
         </div>
       )}
-
-      <TvApkModal isOpen={showApkModal} onClose={() => setShowApkModal(false)} />
     </div>
   );
 }

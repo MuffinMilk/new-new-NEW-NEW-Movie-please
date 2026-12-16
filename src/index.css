@@ -32,10 +32,3 @@ body {
   animation: scaleX 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   transform-origin: center;
 }
-
-video::cue {
-  color: transparent;
-  background: transparent;
-  text-shadow: none;
-  visibility: hidden;
-}

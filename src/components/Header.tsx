@@ -3,7 +3,6 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Home, Tv, Film, Star, Search, Menu, X } from 'lucide-react';
 import LeftDrawer from './LeftDrawer';
 import AuthModal from './AuthModal';
-import TvApkModal from './TvApkModal';
 
 interface HeaderProps {
   onOpenProfiles?: () => void;
@@ -17,7 +16,6 @@ export default function Header({ onOpenProfiles }: HeaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [apkModalOpen, setApkModalOpen] = useState(false);
   const [activeProfile, setActiveProfile] = useState<{ name: string; avatarText: string } | null>(() => {
     const saved = localStorage.getItem('dulo_active_profile');
     if (saved) {
@@ -75,27 +73,17 @@ export default function Header({ onOpenProfiles }: HeaderProps) {
   return (
     <>
       {/* Left Edge Trigger Bar */}
-      <button
-        type="button"
+      <div 
         onMouseEnter={() => setDrawerOpen(true)}
         onClick={() => setDrawerOpen(true)}
         className="fixed left-0 top-1/2 -translate-y-1/2 z-40 w-3 h-32 hover:w-5 bg-white/10 hover:bg-white/20 border-r border-t border-b border-white/20 rounded-r-2xl backdrop-blur-md cursor-pointer transition-all duration-300 flex items-center justify-center group shadow-2xl"
-        title="Open Navigation & TV APK Download"
-        aria-label="Open Navigation"
+        title="Open Navigation"
       >
         <div className="w-1 h-8 rounded-full bg-white/40 group-hover:bg-white/80 transition-colors" />
-      </button>
+      </div>
 
       {/* Left Drawer Side Menu */}
-      <LeftDrawer
-        isOpen={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        onOpenApkDownload={() => setApkModalOpen(true)}
-        onOpenProfiles={onOpenProfiles}
-      />
-
-      {/* Fire Stick / Android TV APK Modal */}
-      <TvApkModal isOpen={apkModalOpen} onClose={() => setApkModalOpen(false)} />
+      <LeftDrawer isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
       {/* Auth Modal */}
       <AuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />

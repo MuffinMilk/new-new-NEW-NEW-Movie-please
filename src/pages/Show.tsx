@@ -2,16 +2,12 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ShowDetails, getShowDetails, getSeasonDetails, getImageUrl, getMediaLogo } from '../lib/tmdb';
 import { saveToContinueWatching } from '../lib/storage';
-import { getWatchHistory } from '../lib/watchHistory';
-import { ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, Loader2, ArrowUpDown } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, Loader2, Check } from 'lucide-react';
 import VideoPlayer from '../components/VideoPlayer';
 
 interface Episode {
   id: number;
   episode_number: number;
-  tmdb_season_number?: number;
-  tmdb_episode_number?: number;
-  production_code?: string;
   name: string;
   overview?: string;
   still_path?: string | null;
@@ -28,9 +24,6 @@ export default function Show() {
   const [logoFailed, setLogoFailed] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [airingEpisodes, setAiringEpisodes] = useState<Episode[]>([]);
-  const [hasPackagingOrder, setHasPackagingOrder] = useState(false);
-  const [episodeOrder, setEpisodeOrder] = useState<'official' | 'airing'>('official');
   const [loading, setLoading] = useState(true);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,8 +72,6 @@ export default function Show() {
         const seasonData = await getSeasonDetails(id, selectedSeason);
         if (seasonData && seasonData.episodes && seasonData.episodes.length > 0) {
           setEpisodes(seasonData.episodes);
-          setAiringEpisodes(seasonData.airingEpisodes || seasonData.episodes);
-          setHasPackagingOrder(Boolean(seasonData.hasPackagingOrder));
         } else {
           // Generate sample episodes if TMDB returns empty
           const fallbackEps: Episode[] = Array.from({ length: 8 }, (_, i) => ({
@@ -152,36 +143,9 @@ export default function Show() {
     }
   };
 
-  const displayedEpisodes =
-    episodeOrder === 'airing' && hasPackagingOrder && airingEpisodes.length > 0
-      ? airingEpisodes
-      : episodes;
-
-  const watchHistory = filterUnwatched ? getWatchHistory() : [];
-
-  const filteredEpisodes = displayedEpisodes.filter((ep) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      const numMatch = String(ep.episode_number).includes(q) || `e${ep.episode_number}` === q;
-      const nameMatch = ep.name.toLowerCase().includes(q);
-      const codeMatch = (ep.production_code || '').toLowerCase().includes(q);
-      if (!numMatch && !nameMatch && !codeMatch) {
-        return false;
-      }
-    }
-    if (filterUnwatched) {
-      const targetSeason = ep.tmdb_season_number ?? selectedSeason;
-      const targetEpisode = ep.tmdb_episode_number ?? ep.episode_number;
-      const item = watchHistory.find(
-        (h) =>
-          String(h.id) === String(show.id) &&
-          h.type === 'show' &&
-          h.season === targetSeason &&
-          h.episode === targetEpisode
-      );
-      if (item && item.duration > 0 && item.currentTime / item.duration >= 0.85) {
-        return false;
-      }
+  const filteredEpisodes = episodes.filter((ep) => {
+    if (searchQuery.trim() && !ep.name.toLowerCase().includes(searchQuery.toLowerCase())) {
+      return false;
     }
     return true;
   });
@@ -195,24 +159,22 @@ export default function Show() {
           type="show"
           tmdbId={show.id}
           releaseYear={releaseYear}
-          season={activeEpisode.tmdb_season_number ?? selectedSeason}
-          episode={activeEpisode.tmdb_episode_number ?? activeEpisode.episode_number}
+          season={selectedSeason}
+          episode={activeEpisode.episode_number}
           backdropPath={activeEpisode.still_path || show.backdrop_path || undefined}
           posterPath={show.poster_path || undefined}
           onClose={() => setActiveEpisode(null)}
         />
       )}
 
-      {/* Floating Back Arrow (Hidden while VideoPlayer is open so it cannot hijack player Back clicks) */}
-      {!activeEpisode && (
-        <button
-          onClick={() => navigate(-1)}
-          className="fixed top-5 left-5 z-30 bg-[#1e1e22]/80 hover:bg-[#28282e] text-white p-2.5 rounded-full border border-white/15 backdrop-blur-md cursor-pointer transition-all shadow-2xl hover:scale-105"
-          title="Go Back"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
-      )}
+      {/* Floating Back Arrow (Top Left, Matching Screenshot 3) */}
+      <button
+        onClick={() => navigate(-1)}
+        className="fixed top-5 left-5 z-50 bg-[#1e1e22]/80 hover:bg-[#28282e] text-white p-2.5 rounded-full border border-white/15 backdrop-blur-md cursor-pointer transition-all shadow-2xl hover:scale-105"
+        title="Go Back"
+      >
+        <ChevronLeft className="w-5 h-5" />
+      </button>
 
       {/* Background Hero Image with Dark Gradient Backdrop */}
       <div className="absolute top-0 left-0 right-0 h-[480px] overflow-hidden -z-0 opacity-25 pointer-events-none">
@@ -256,7 +218,7 @@ export default function Show() {
           </div>
 
           {/* Filters & Search Row */}
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <div className="flex items-center justify-center gap-3 pt-2">
             {/* Unwatched Filter Pill */}
             <button
               onClick={() => setFilterUnwatched(!filterUnwatched)}
@@ -269,19 +231,6 @@ export default function Show() {
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>Unwatched</span>
             </button>
-
-            {hasPackagingOrder && (
-              <button
-                onClick={() =>
-                  setEpisodeOrder((prev) => (prev === 'official' ? 'airing' : 'official'))
-                }
-                className="flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold border bg-[#18181c]/80 hover:bg-[#222228] text-gray-300 hover:text-white border-white/15 transition-all cursor-pointer"
-                title="Switch between Official Packaging Order and TMDB Airing Order"
-              >
-                <ArrowUpDown className="w-3.5 h-3.5 text-sky-400" />
-                <span>{episodeOrder === 'official' ? 'Official Order' : 'Airing Order'}</span>
-              </button>
-            )}
 
             {/* Search Toggle Icon */}
             <button

@@ -13,6 +13,7 @@ import {
   Minimize,
   Tv,
   Sparkles,
+  Subtitles,
   Gauge,
   RefreshCw,
   HelpCircle,
@@ -218,6 +219,7 @@ export default function VideoPlayer({
   const [showSettings, setShowSettings] = useState(false);
   const [quality, setQuality] = useState('Auto');
   const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
+  const [subtitles, setSubtitles] = useState('Off');
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -366,20 +368,11 @@ export default function VideoPlayer({
           lowLatencyMode: false,
           backBufferLength: 60,
           maxBufferLength: 30,
-          enableWebVTT: false,
-          enableIMSC1: false,
-          enableCEA708Captions: false,
-          renderTextTracksNatively: false,
         });
-        hls.subtitleDisplay = false;
-        hls.subtitleTrack = -1;
         hlsRef.current = hls;
         hls.loadSource(directStreamUrl);
         hls.attachMedia(videoEl);
         hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-          hls!.subtitleDisplay = false;
-          hls!.subtitleTrack = -1;
-          disableAllTextTracks(videoEl);
           const parsedLevels = (data.levels || [])
             .map((lvl, idx) => ({
               index: idx,
@@ -545,17 +538,11 @@ export default function VideoPlayer({
     if (!videoEl) return;
     const handleEnterPiP = () => setIsPip(true);
     const handleLeavePiP = () => setIsPip(false);
-    const handleTextTracksChange = () => disableAllTextTracks(videoEl);
-    disableAllTextTracks(videoEl);
     videoEl.addEventListener('enterpictureinpicture', handleEnterPiP);
     videoEl.addEventListener('leavepictureinpicture', handleLeavePiP);
-    videoEl.textTracks?.addEventListener('addtrack', handleTextTracksChange);
-    videoEl.textTracks?.addEventListener('change', handleTextTracksChange);
     return () => {
       videoEl.removeEventListener('enterpictureinpicture', handleEnterPiP);
       videoEl.removeEventListener('leavepictureinpicture', handleLeavePiP);
-      videoEl.textTracks?.removeEventListener('addtrack', handleTextTracksChange);
-      videoEl.textTracks?.removeEventListener('change', handleTextTracksChange);
     };
   }, [usingCustomPlayer, directStreamUrl]);
 
@@ -651,7 +638,6 @@ export default function VideoPlayer({
                 videoRef.current.volume = volume;
                 videoRef.current.muted = isMuted;
                 videoRef.current.playbackRate = playbackSpeed;
-                disableAllTextTracks(videoRef.current);
                 videoElPlaySafe(videoRef.current, () => setIsMuted(true));
               }
             }}
@@ -1084,6 +1070,24 @@ export default function VideoPlayer({
                     <span>Quality</span>
                   </div>
                   <span className="text-gray-400">{quality}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const subOptions = ['Off', 'English', 'Spanish', 'French'];
+                    const next =
+                      subOptions[
+                        (subOptions.indexOf(subtitles) + 1) % subOptions.length
+                      ];
+                    setSubtitles(next);
+                  }}
+                  className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-white/10 text-gray-200 transition-colors text-xs font-semibold cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Subtitles className="w-4 h-4 text-emerald-400" />
+                    <span>Subtitles</span>
+                  </div>
+                  <span className="text-gray-400">{subtitles}</span>
                 </button>
 
                 <button
@@ -1528,14 +1532,4 @@ function videoElPlaySafe(el: HTMLVideoElement, onMutedFallback: () => void) {
     onMutedFallback();
     el.play().catch(() => {});
   });
-}
-
-function disableAllTextTracks(el: HTMLVideoElement) {
-  const tracks = el.textTracks;
-  if (!tracks) return;
-  for (let i = 0; i < tracks.length; i++) {
-    if (tracks[i].mode !== 'disabled') {
-      tracks[i].mode = 'disabled';
-    }
-  }
 }
